@@ -57,7 +57,7 @@ jobs:
           $hash = (Get-FileHash "out\${{ matrix.artifact }}.zip" -Algorithm SHA256).Hash.ToLower()
           "$hash  ${{ matrix.artifact }}.zip" | Out-File -Encoding ascii "out\${{ matrix.artifact }}.zip.sha256"
       - name: Upload archive artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.artifact }}
           path: out/*
@@ -99,7 +99,7 @@ jobs:
           args: --release --out dist
           manylinux: ${{ matrix.manylinux }}
       - name: Upload wheel artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: wheels-${{ matrix.os }}-${{ matrix.target }}
           path: dist
@@ -121,7 +121,7 @@ jobs:
           command: sdist
           args: --out dist
       - name: Upload sdist artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: wheels-sdist
           path: dist
@@ -145,7 +145,7 @@ jobs:
           python3 scripts/package_vsix.py --out out/
           (cd out && sha256sum *.vsix > sabik-vscode.vsix.sha256)
       - name: Upload VSIX artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-vsix
           path: out/*
