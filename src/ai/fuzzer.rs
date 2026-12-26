@@ -4,7 +4,7 @@ use crate::frontend::types::PysType;
 use crate::project::config::{discover_project, resolve_python_interpreter};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -12,6 +12,14 @@ pub struct FuzzFailure {
     pub function: String,
     pub inputs: String,
     pub error: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub verified: bool,
+    #[serde(default)]
+    pub repro_runs: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poc_dir: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -19,6 +27,8 @@ pub struct FuzzReport {
     pub file: String,
     pub functions_fuzzed: usize,
     pub cases_executed: usize,
+    #[serde(default)]
+    pub flaky_filtered: usize,
     pub failures: Vec<FuzzFailure>,
 }
 
@@ -106,10 +116,170 @@ fn boundary_values_for_type(ty: &PysType) -> Vec<String> {
     }
 }
 
-/// Deterministic type-directed boundary fuzzer (`pys test --fuzz`):
-/// Automatically bombards pure typed functions with edge-case vectors (`0`, `-1`, `""`, `None`, Lao UTF-8, empty arrays)
-/// to catch unhandled crashes (`ZeroDivisionError`, `IndexError`, `TypeError`) that AI-written happy-path unit tests miss.
+/// Deterministic type-directed boundary fuzzer (`sabik test --fuzz`):
+/// Automatically bombards pure typed functions with edge-case vectors (`0`, `-1`, `""`, `None`, Lao UTF-8, empty arrays),
+/// replays every candidate failure twice in isolated subprocesses to eliminate false positives/flakiness.
 pub fn run_type_directed_fuzzer(file: &Path) -> Result<FuzzReport> {
+    run_type_directed_fuzzer_with_poc(file, None)
+}
+
+fn sanitize_slug(s: &str) -> String {
+    let out: String = s
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if out.is_empty() {
+        "fn".to_string()
+    } else {
+        out
+    }
+}
+
+fn build_repro_script(transformed_py: &str, native_py: &str, cand: &FuzzFailure) -> String {
+    let err_json = serde_json::to_string(&cand.error).unwrap_or_else(|_| "\"\"".into());
+    if cand.kind == "differential_mismatch" {
+        let py_json = serde_json::to_string(transformed_py).unwrap_or_else(|_| "\"\"".into());
+        let nat_json = serde_json::to_string(native_py).unwrap_or_else(|_| "\"\"".into());
+        let fn_json = serde_json::to_string(&cand.function).unwrap_or_else(|_| "\"\"".into());
+        format!(
+            r#"import math as _fmath, sys
+_py_ns = {{}}
+exec({py_json}, _py_ns)
+_nat_ns = {{}}
+exec({nat_json}, _nat_ns)
+def _eq(a, b):
+    if type(a) is float and type(b) is float and _fmath.isnan(a) and _fmath.isnan(b):
+        return True
+    return a == b
+try:
+    _pr = _py_ns[{fn_json}]({inputs})
+    _pe = None
+except Exception as _e:
+    _pr = None
+    _pe = type(_e).__name__
+try:
+    _nr = _nat_ns[{fn_json}]({inputs})
+    _ne = None
+except Exception as _e:
+    _nr = None
+    _ne = type(_e).__name__
+if _pe != _ne or (_pe is None and not _eq(_pr, _nr)):
+    _msg = f"Differential mismatch: py=({{_pr!r}}, {{_pe}}) vs native=({{_nr!r}}, {{_ne}})"
+    print(f"POC_CONFIRMED: {{_msg}}")
+    sys.exit(0)
+print("POC_NOT_REPRODUCED")
+sys.exit(1)
+"#,
+            inputs = cand.inputs
+        )
+    } else {
+        format!(
+            r#"{transformed_py}
+import sys as _repro_sys
+_expected_err = {err_json}
+try:
+    {fname}({inputs})
+except Exception as _fe:
+    _actual_err = f"{{type(_fe).__name__}}: {{_fe}}"
+    if _actual_err == _expected_err:
+        print(f"POC_CONFIRMED: {{_actual_err}}")
+        _repro_sys.exit(0)
+    print(f"POC_CHANGED: expected={{_expected_err!r}} actual={{_actual_err!r}}")
+    _repro_sys.exit(1)
+print("POC_NOT_REPRODUCED")
+_repro_sys.exit(1)
+"#,
+            fname = cand.function,
+            inputs = cand.inputs
+        )
+    }
+}
+
+fn verify_repro_twice(python_bin: &Path, repro_script: &str, tag: &str) -> bool {
+    let tmp = std::env::temp_dir().join(format!(
+        "sabik_repro_{}_{}.py",
+        std::process::id(),
+        sanitize_slug(tag)
+    ));
+    if std::fs::write(&tmp, repro_script).is_err() {
+        return false;
+    }
+    let mut confirmed_lines: Vec<String> = Vec::with_capacity(2);
+    for _ in 0..2 {
+        let Ok(out) = Command::new(python_bin).arg(&tmp).output() else {
+            let _ = std::fs::remove_file(&tmp);
+            return false;
+        };
+        if !out.status.success() {
+            let _ = std::fs::remove_file(&tmp);
+            return false;
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let Some(line) = stdout
+            .lines()
+            .find(|l| l.starts_with("POC_CONFIRMED: "))
+            .map(str::to_string)
+        else {
+            let _ = std::fs::remove_file(&tmp);
+            return false;
+        };
+        confirmed_lines.push(line);
+    }
+    let _ = std::fs::remove_file(&tmp);
+    confirmed_lines.len() == 2 && confirmed_lines[0] == confirmed_lines[1]
+}
+
+fn write_poc_bundle(
+    poc_root: &Path,
+    idx: usize,
+    file: &Path,
+    cand: &FuzzFailure,
+    repro_script: &str,
+) -> Result<PathBuf> {
+    let bundle_dir = poc_root.join(format!("{idx:02}_{}", sanitize_slug(&cand.function)));
+    std::fs::create_dir_all(&bundle_dir)?;
+    let repro_path = bundle_dir.join("repro.py");
+    std::fs::write(&repro_path, repro_script)?;
+
+    let verify_sh = "#!/bin/sh\nset -eu\nDIR=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nif command -v python3 >/dev/null 2>&1; then\n  exec python3 \"$DIR/repro.py\"\nelse\n  exec python \"$DIR/repro.py\"\nfi\n";
+    let verify_path = bundle_dir.join("verify.sh");
+    std::fs::write(&verify_path, verify_sh)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&verify_path, std::fs::Permissions::from_mode(0o755));
+    }
+
+    let report = serde_json::json!({
+        "file": file.display().to_string(),
+        "function": cand.function,
+        "inputs": cand.inputs,
+        "kind": cand.kind,
+        "error": cand.error,
+        "verified": true,
+        "repro_runs": 2,
+        "poc_script": "repro.py",
+        "verify_cmd": "sh verify.sh",
+    });
+    std::fs::write(
+        bundle_dir.join("report.json"),
+        serde_json::to_string_pretty(&report).unwrap_or_default(),
+    )?;
+    Ok(bundle_dir)
+}
+
+/// Deterministic type-directed boundary fuzzer with 2x isolated replay verification,
+/// false-positive/flakiness filtering, and optional standalone PoC bundle export (`--poc-dir`).
+pub fn run_type_directed_fuzzer_with_poc(
+    file: &Path,
+    poc_dir: Option<&Path>,
+) -> Result<FuzzReport> {
     let source = std::fs::read_to_string(file)?;
     let compiled = compile_source(file, &source, false);
     let Some(hir) = compiled.hir else {
@@ -117,10 +287,15 @@ pub fn run_type_directed_fuzzer(file: &Path) -> Result<FuzzReport> {
             file: file.display().to_string(),
             functions_fuzzed: 0,
             cases_executed: 0,
+            flaky_filtered: 0,
             failures: vec![FuzzFailure {
                 function: "<module>".into(),
                 inputs: String::new(),
                 error: "File has syntax/compile errors".into(),
+                kind: "compile_error".into(),
+                verified: true,
+                repro_runs: 1,
+                poc_dir: None,
             }],
         });
     };
@@ -208,17 +383,21 @@ pub fn run_type_directed_fuzzer(file: &Path) -> Result<FuzzReport> {
 
     let stdout = String::from_utf8_lossy(&out.stdout);
     let mut cases_executed = 0usize;
-    let mut failures = Vec::new();
+    let mut candidates = Vec::new();
     for line in stdout.lines() {
         if let Some(payload) = line.strip_prefix("__PYS_FUZZ__") {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(payload) {
                 cases_executed = v["cases"].as_u64().unwrap_or(0) as usize;
                 if let Some(arr) = v["failures"].as_array() {
                     for item in arr {
-                        failures.push(FuzzFailure {
+                        candidates.push(FuzzFailure {
                             function: item["function"].as_str().unwrap_or("").to_string(),
                             inputs: item["inputs"].as_str().unwrap_or("").to_string(),
                             error: item["error"].as_str().unwrap_or("").to_string(),
+                            kind: "runtime_exception".into(),
+                            verified: false,
+                            repro_runs: 0,
+                            poc_dir: None,
                         });
                     }
                 }
@@ -250,10 +429,14 @@ pub fn run_type_directed_fuzzer(file: &Path) -> Result<FuzzReport> {
                     if let Some(payload) = line.strip_prefix("__PYS_DIFF__") {
                         if let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(payload) {
                             for item in arr {
-                                failures.push(FuzzFailure {
+                                candidates.push(FuzzFailure {
                                     function: item["function"].as_str().unwrap_or("").to_string(),
                                     inputs: item["inputs"].as_str().unwrap_or("").to_string(),
                                     error: item["error"].as_str().unwrap_or("").to_string(),
+                                    kind: "differential_mismatch".into(),
+                                    verified: false,
+                                    repro_runs: 0,
+                                    poc_dir: None,
                                 });
                             }
                         }
@@ -264,10 +447,31 @@ pub fn run_type_directed_fuzzer(file: &Path) -> Result<FuzzReport> {
         }
     }
 
+    // Independent 2x isolated replay verification to filter false positives & flakiness
+    let mut verified_failures = Vec::new();
+    let mut flaky_filtered = 0usize;
+    for (idx, mut cand) in candidates.into_iter().enumerate() {
+        let repro_script = build_repro_script(&transformed.python_source, &native_py, &cand);
+        let tag = format!("{}_{idx}_{}", &hir.hashes.source_sha256[..6], cand.function);
+        if verify_repro_twice(&python_bin, &repro_script, &tag) {
+            cand.verified = true;
+            cand.repro_runs = 2;
+            if let Some(root) = poc_dir {
+                if let Ok(bundle) = write_poc_bundle(root, idx, file, &cand, &repro_script) {
+                    cand.poc_dir = Some(bundle.display().to_string());
+                }
+            }
+            verified_failures.push(cand);
+        } else {
+            flaky_filtered += 1;
+        }
+    }
+
     Ok(FuzzReport {
         file: file.display().to_string(),
         functions_fuzzed,
         cases_executed,
-        failures,
+        flaky_filtered,
+        failures: verified_failures,
     })
 }

@@ -42,10 +42,11 @@ Environment variables:
 Discover and run `test_*.pys` and `test_*.py` suites, or run the deterministic type-directed fuzzer.
 
 ```bash
-sabik test [target] [--json] [--fuzz]
+sabik test [target] [--json] [--fuzz] [--poc-dir <dir>]
 ```
 
-- `--fuzz` — generate edge-case inputs (`0`, `-1`, `INT64_MAX`, `NaN`, empty strings, Unicode, and `Literal`/`NewType`/`VarTuple` boundaries) for pure typed functions and run differential C++20-vs-CPython parity checks.
+- `--fuzz` — generate edge-case inputs (`0`, `-1`, `INT64_MAX`, `NaN`, empty strings, Unicode, and `Literal`/`NewType`/`VarTuple` boundaries) for pure typed functions and run differential C++20-vs-CPython parity checks. Every candidate failure is replayed twice in isolated subprocesses to filter flaky/false-positive reports.
+- `--poc-dir <dir>` — write standalone runnable PoC bundles (`repro.py`, `verify.sh`, `report.json`) for each verified `--fuzz` failure.
 
 ---
 

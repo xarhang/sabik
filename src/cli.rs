@@ -1,5 +1,5 @@
 use crate::ai::context_slicer::slice_symbol_context;
-use crate::ai::fuzzer::run_type_directed_fuzzer;
+use crate::ai::fuzzer::run_type_directed_fuzzer_with_poc;
 use crate::ai::mcp_server::run_mcp_stdio_server;
 use crate::ai::schema_gen::{synthesize_module_schemas, SchemaTarget};
 use crate::backend_py::emitter_py::emit_distributable_py_and_pyi;
@@ -105,6 +105,9 @@ pub enum Commands {
         /// Run deterministic type-directed edge-case fuzzer on pure typed functions
         #[arg(long)]
         fuzz: bool,
+        /// Directory to write verified standalone PoC bundles for --fuzz failures
+        #[arg(long)]
+        poc_dir: Option<PathBuf>,
     },
     /// Extract token-saving AST symbol slice, dependency signatures, and caller blast radius (`.py` & `.pys`)
     Context {
@@ -418,9 +421,14 @@ pub fn run_cli() -> ExitCode {
             }
         }
 
-        Commands::Test { target, json, fuzz } => {
+        Commands::Test {
+            target,
+            json,
+            fuzz,
+            poc_dir,
+        } => {
             if fuzz {
-                match run_type_directed_fuzzer(&target) {
+                match run_type_directed_fuzzer_with_poc(&target, poc_dir.as_deref()) {
                     Ok(frep) => {
                         if json {
                             println!(
@@ -429,17 +437,25 @@ pub fn run_cli() -> ExitCode {
                             );
                         } else {
                             println!(
-                                "Fuzz {}: {} functions, {} cases, {} failures",
+                                "Fuzz {}: {} functions, {} cases, {} verified failures ({} flaky filtered)",
                                 frep.file,
                                 frep.functions_fuzzed,
                                 frep.cases_executed,
-                                frep.failures.len()
+                                frep.failures.len(),
+                                frep.flaky_filtered
                             );
                             for fail in &frep.failures {
                                 println!(
-                                    "  FAIL {}({}) -> {}",
-                                    fail.function, fail.inputs, fail.error
+                                    "  FAIL [{} | verified={}x] {}({}) -> {}",
+                                    fail.kind,
+                                    fail.repro_runs,
+                                    fail.function,
+                                    fail.inputs,
+                                    fail.error
                                 );
+                                if let Some(pd) = &fail.poc_dir {
+                                    println!("    PoC: {pd}/repro.py (run: sh {pd}/verify.sh)");
+                                }
                             }
                         }
                         if frep.failures.is_empty() {

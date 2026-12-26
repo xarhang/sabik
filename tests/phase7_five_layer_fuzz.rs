@@ -94,6 +94,269 @@ fn py_compile_ok(path: &Path) -> Result<(), String> {
 }
 
 // ============================================================================
+// LAYER 0 — Deterministic Replay, False-Positive Filtering, Minimizer & PoC
+// ============================================================================
+
+fn fuzz_seed_value() -> u64 {
+    std::env::var("SABIK_FUZZ_SEED")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0x5AB1_C0DE_2026_0007)
+}
+
+fn delta_minimize_source<F: Fn(&str) -> Option<String>>(src: &str, check: &F) -> String {
+    let mut current = src.to_string();
+
+    // Phase A: line-level ddmin
+    let mut lines: Vec<String> = current.split('\n').map(str::to_string).collect();
+    let mut granularity = 2usize;
+    while lines.len() >= 2 && granularity <= lines.len() * 2 {
+        let chunk = lines.len().div_ceil(granularity).max(1);
+        let mut reduced = false;
+        let mut idx = 0usize;
+        while idx < lines.len() {
+            let end = (idx + chunk).min(lines.len());
+            if idx == 0 && end == lines.len() {
+                break;
+            }
+            let mut trial: Vec<String> = Vec::with_capacity(lines.len() - (end - idx));
+            trial.extend_from_slice(&lines[..idx]);
+            trial.extend_from_slice(&lines[end..]);
+            let cand = trial.join("\n");
+            if check(&cand).is_some() {
+                lines = trial;
+                current = cand;
+                reduced = true;
+                break;
+            }
+            idx = end;
+        }
+        if !reduced {
+            granularity *= 2;
+        }
+    }
+
+    // Phase B: char-level greedy shrink when small
+    if current.chars().count() <= 400 {
+        let mut changed = true;
+        while changed && !current.is_empty() {
+            changed = false;
+            let chars: Vec<(usize, char)> = current.char_indices().collect();
+            for (pos, &(byte_start, ch)) in chars.iter().enumerate() {
+                let byte_end = if pos + 1 < chars.len() {
+                    chars[pos + 1].0
+                } else {
+                    current.len()
+                };
+                if ch == '\n' && chars.len() == 1 {
+                    continue;
+                }
+                let mut cand = String::with_capacity(current.len() - (byte_end - byte_start));
+                cand.push_str(&current[..byte_start]);
+                cand.push_str(&current[byte_end..]);
+                if check(&cand).is_some() {
+                    current = cand;
+                    changed = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    current
+}
+
+fn verify_and_emit_poc<F: Fn(&str) -> Option<String>>(
+    poc_root: &Path,
+    layer: &str,
+    seed: u64,
+    iter: usize,
+    input: &str,
+    check: &F,
+) -> Option<PathBuf> {
+    // Double-replay filter: non-reproducible / flaky candidates are NEVER reported as bugs
+    let r1 = check(input)?;
+    let r2 = check(input)?;
+    let cat1 = r1.split(':').next().unwrap_or(&r1);
+    let cat2 = r2.split(':').next().unwrap_or(&r2);
+    if cat1 != cat2 {
+        return None;
+    }
+
+    let minimized = delta_minimize_source(input, check);
+    // Post-shrink double-replay confirmation
+    let m1 = check(&minimized)?;
+    let m2 = check(&minimized)?;
+    if m1.split(':').next().unwrap_or(&m1) != m2.split(':').next().unwrap_or(&m2) {
+        return None;
+    }
+
+    let bundle_dir = poc_root.join(format!("{layer}_s{seed}_i{iter}"));
+    std::fs::create_dir_all(&bundle_dir).ok()?;
+    std::fs::write(bundle_dir.join("repro.pys"), &minimized).ok()?;
+
+    let verify_sh = format!(
+        "#!/bin/sh\nset -eu\nDIR=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\necho \"Replaying verified PoC ({layer}, seed={seed}, iter={iter})\"\nSABIK_FUZZ_SEED={seed} cargo test --test phase7_five_layer_fuzz -- --nocapture\n# Minimal input saved at: $DIR/repro.pys\n"
+    );
+    let vpath = bundle_dir.join("verify.sh");
+    std::fs::write(&vpath, verify_sh).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&vpath, std::fs::Permissions::from_mode(0o755));
+    }
+
+    let report = json!({
+        "layer": layer,
+        "seed": seed,
+        "iteration": iter,
+        "verified": true,
+        "repro_runs": 2,
+        "original_bytes": input.len(),
+        "minimized_bytes": minimized.len(),
+        "error": m1,
+        "poc_file": "repro.pys",
+        "verify_script": "verify.sh",
+    });
+    std::fs::write(
+        bundle_dir.join("report.json"),
+        serde_json::to_string_pretty(&report).unwrap_or_default(),
+    )
+    .ok()?;
+    Some(bundle_dir)
+}
+
+#[test]
+fn layer0_poc_minimizer_repro_and_false_positive_filter_verified() {
+    let dir = temp_dir("l0_poc");
+
+    // 1. False-positive rejection: flaky predicate triggers only on 1st call
+    let flaky_count = std::cell::Cell::new(0usize);
+    let flaky_res = verify_and_emit_poc(&dir, "layer_flaky", 42, 7, "x = 1\ny = 2\n", &|_| {
+        let n = flaky_count.get() + 1;
+        flaky_count.set(n);
+        if n == 1 {
+            Some("transient: blip".into())
+        } else {
+            None
+        }
+    });
+    assert!(
+        flaky_res.is_none(),
+        "flaky non-reproducible candidate must be filtered out"
+    );
+    assert_eq!(
+        std::fs::read_dir(&dir).map(|it| it.count()).unwrap_or(0),
+        0,
+        "filtered false positive must not write PoC bundle"
+    );
+
+    // 2. Deterministic bug minimization + 2x replay + PoC bundle verification
+    let mut noisy = String::new();
+    for i in 0..24 {
+        noisy.push_str(&format!("# padding line {i} to be stripped by ddmin\n"));
+    }
+    noisy.push_str("def bad() -> int:\n    # BUG_TRIGGER\n    return 0\n");
+
+    let check = |src: &str| -> Option<String> {
+        src.contains("BUG_TRIGGER")
+            .then(|| "deterministic: found BUG_TRIGGER".to_string())
+    };
+    let bundle = verify_and_emit_poc(&dir, "layer_det", 99, 12, &noisy, &check)
+        .expect("deterministic trigger must emit verified PoC bundle");
+    let repro_src = std::fs::read_to_string(bundle.join("repro.pys")).unwrap();
+    let report: Value =
+        serde_json::from_str(&std::fs::read_to_string(bundle.join("report.json")).unwrap())
+            .unwrap();
+    assert!(bundle.join("verify.sh").is_file());
+    assert_eq!(report["verified"], true);
+    assert_eq!(report["repro_runs"], 2);
+    assert!(
+        repro_src.len() < noisy.len() / 2,
+        "expected ddmin shrink: {} vs {}",
+        repro_src.len(),
+        noisy.len()
+    );
+    assert!(
+        check(&repro_src).is_some(),
+        "minimized PoC must still trigger the exact bug: {repro_src:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn layer0_cli_fuzz_poc_dir_generates_runnable_verified_poc() {
+    let dir = temp_dir("l0_cli_poc");
+
+    // 1. Real edge-case bug (`1.0 / 0` -> ZeroDivisionError)
+    let bad_file = dir.join("inv.pys");
+    std::fs::write(
+        &bad_file,
+        "@pure\ndef inv(n: int) -> float:\n    return 1.0 / n\n",
+    )
+    .unwrap();
+    let poc_out = dir.join("pocs_bad");
+    let out = Command::new(env!("CARGO_BIN_EXE_sabik"))
+        .args(["test"])
+        .arg(&bad_file)
+        .args(["--fuzz", "--json", "--poc-dir"])
+        .arg(&poc_out)
+        .output()
+        .expect("run sabik test --fuzz --poc-dir");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "expected exit code 1 for verified fuzz failure:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rep: Value = serde_json::from_slice(&out.stdout).expect("valid fuzz json");
+    assert_eq!(rep["flaky_filtered"], 0);
+    let fail = rep["failures"][0].clone();
+    assert_eq!(fail["verified"], true);
+    assert_eq!(fail["repro_runs"], 2);
+    let bundle = PathBuf::from(fail["poc_dir"].as_str().expect("poc_dir set"));
+    assert!(bundle.join("repro.py").is_file());
+    assert!(bundle.join("verify.sh").is_file());
+    assert!(bundle.join("report.json").is_file());
+
+    // Independently execute generated standalone PoC bundle
+    let repro = Command::new(python_bin())
+        .arg(bundle.join("repro.py"))
+        .output()
+        .expect("run standalone repro.py");
+    let repro_stdout = String::from_utf8_lossy(&repro.stdout);
+    assert!(
+        repro.status.success() && repro_stdout.contains("POC_CONFIRMED"),
+        "standalone PoC failed to confirm bug:\nstdout: {repro_stdout}\nstderr: {}",
+        String::from_utf8_lossy(&repro.stderr)
+    );
+
+    // 2. Clean safe function -> ZERO failures and ZERO PoC bundles (no false positives)
+    let ok_file = dir.join("safe.pys");
+    std::fs::write(
+        &ok_file,
+        "@pure\ndef add_one(n: int) -> int:\n    return n + 1\n",
+    )
+    .unwrap();
+    let poc_ok = dir.join("pocs_ok");
+    let ok_out = Command::new(env!("CARGO_BIN_EXE_sabik"))
+        .args(["test"])
+        .arg(&ok_file)
+        .args(["--fuzz", "--json", "--poc-dir"])
+        .arg(&poc_ok)
+        .output()
+        .expect("run sabik test --fuzz on clean file");
+    assert!(ok_out.status.success(), "clean file must pass --fuzz");
+    let ok_rep: Value = serde_json::from_slice(&ok_out.stdout).expect("valid clean json");
+    assert_eq!(ok_rep["failures"].as_array().unwrap().len(), 0);
+    assert_eq!(ok_rep["flaky_filtered"], 0);
+    assert!(!poc_ok.exists(), "clean file must not create PoC bundles");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ============================================================================
 // LAYER 1 — Frontend Mutation & Property Fuzzing
 // ============================================================================
 
@@ -234,10 +497,25 @@ fn layer1_mutation_fuzz_preprocessor_parser_sourcemap_formatter() {
         // 4. Formatter must never panic and must be strictly idempotent
         let f1 = format_pys_source(&s);
         let f2 = format_pys_source(&f1);
-        assert_eq!(
-            f1, f2,
-            "formatter not idempotent at iter {it}:\nSRC:\n{s}\nF1:\n{f1}\nF2:\n{f2}"
-        );
+        if f1 != f2 {
+            let poc_note = if let Ok(poc_root) = std::env::var("SABIK_FUZZ_POC_DIR") {
+                let seed = fuzz_seed_value();
+                verify_and_emit_poc(Path::new(&poc_root), "layer1_fmt", seed, it, &s, &|cand| {
+                    let a = format_pys_source(cand);
+                    let b = format_pys_source(&a);
+                    (a != b).then(|| "fmt_non_idempotent: format(format(x)) != format(x)".into())
+                })
+                .map(|p| format!("\nVerified minimized PoC saved to: {}", p.display()))
+                .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            assert_eq!(
+                f1, f2,
+                "formatter not idempotent at iter {it} (seed={}):{poc_note}\nSRC:\n{s}\nF1:\n{f1}\nF2:\n{f2}",
+                fuzz_seed_value()
+            );
+        }
     }
 }
 
