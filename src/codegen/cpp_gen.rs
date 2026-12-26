@@ -635,7 +635,7 @@ pub fn generate_cpp_regions(
         }
         cpp.push_str("}\n");
 
-        // Optional CPython C-API `METH_FASTCALL` shim for scalar-only functions (~40-60ns vs ~939ns ctypes)
+        // Optional CPython C-API `METH_FASTCALL` shim for scalar, buffer, and scalar-struct functions (~40-60ns vs ~939ns ctypes)
         let supports_fastcall = params.iter().all(|p| {
             matches!(
                 p.ty,
@@ -644,10 +644,17 @@ pub fn generate_cpp_regions(
                     | NativeType::Bool
                     | NativeType::SliceI64
                     | NativeType::SliceF64
+                    | NativeType::Struct(_)
+                    | NativeType::StructVal(_)
             )
         }) && matches!(
             ret_ty,
-            NativeType::I64 | NativeType::F64 | NativeType::Bool | NativeType::Void
+            NativeType::I64
+                | NativeType::F64
+                | NativeType::Bool
+                | NativeType::Void
+                | NativeType::Struct(_)
+                | NativeType::StructVal(_)
         );
         if supports_fastcall {
             cpp.push_str(&emit_cpython_fastcall_shim(&c_symbol, &params, &ret_ty));
@@ -2017,6 +2024,43 @@ static PyObject* _sabik_fc_{c_symbol}(PyObject* /*self*/, {args_param}, Py_ssize
                 ));
                 call_args.push(format!("_sl_{i}"));
             }
+            NativeType::Struct(ref sh) | NativeType::StructVal(ref sh) => {
+                let is_ptr = matches!(p.ty, NativeType::Struct(_));
+                s.push_str(&format!(
+                    "    if (!PyDict_Check(args[{i}])) {{ Py_RETURN_NOTIMPLEMENTED; }}\n    PysStruct_{sn} _st_{i}{{}};\n",
+                    sn = sh.name
+                ));
+                for (fi, f) in sh.fields.iter().enumerate() {
+                    let k_esc = f.name.replace('\\', "\\\\").replace('"', "\\\"");
+                    let fn_id = cpp_ident(&f.name);
+                    s.push_str(&format!(
+                        "    PyObject* _f_{i}_{fi} = PyDict_GetItemString(args[{i}], \"{k_esc}\");\n    if (_f_{i}_{fi} == nullptr) {{ Py_RETURN_NOTIMPLEMENTED; }}\n"
+                    ));
+                    match f.ty {
+                        PysType::Int => {
+                            s.push_str(&format!(
+                                "    if (!PyLong_Check(_f_{i}_{fi})) {{ Py_RETURN_NOTIMPLEMENTED; }}\n    int _ovf_{i}_{fi} = 0;\n    long long _fv_{i}_{fi} = PyLong_AsLongLongAndOverflow(_f_{i}_{fi}, &_ovf_{i}_{fi});\n    if (_ovf_{i}_{fi} != 0 || PyErr_Occurred()) {{ PyErr_Clear(); Py_RETURN_NOTIMPLEMENTED; }}\n    _st_{i}.{fn_id} = static_cast<int64_t>(_fv_{i}_{fi});\n"
+                            ));
+                        }
+                        PysType::Float => {
+                            s.push_str(&format!(
+                                "    double _fv_{i}_{fi} = PyFloat_AsDouble(_f_{i}_{fi});\n    if (PyErr_Occurred()) {{ PyErr_Clear(); Py_RETURN_NOTIMPLEMENTED; }}\n    _st_{i}.{fn_id} = _fv_{i}_{fi};\n"
+                            ));
+                        }
+                        PysType::Bool => {
+                            s.push_str(&format!(
+                                "    int _fv_{i}_{fi} = PyObject_IsTrue(_f_{i}_{fi});\n    if (_fv_{i}_{fi} < 0) {{ PyErr_Clear(); Py_RETURN_NOTIMPLEMENTED; }}\n    _st_{i}.{fn_id} = (_fv_{i}_{fi} != 0);\n"
+                            ));
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                if is_ptr {
+                    call_args.push(format!("&_st_{i}"));
+                } else {
+                    call_args.push(format!("_st_{i}"));
+                }
+            }
             _ => unreachable!(),
         }
     }
@@ -2044,6 +2088,30 @@ static PyObject* _sabik_fc_{c_symbol}(PyObject* /*self*/, {args_param}, Py_ssize
         NativeType::F64 => s.push_str("    return PyFloat_FromDouble(_res);\n"),
         NativeType::Bool => s.push_str("    return PyBool_FromLong(_res ? 1 : 0);\n"),
         NativeType::Void => s.push_str("    Py_RETURN_NONE;\n"),
+        NativeType::Struct(sh) | NativeType::StructVal(sh) => {
+            if sh.fields.is_empty() {
+                s.push_str("    (void)_res;\n");
+            }
+            s.push_str(
+                "    PyObject* _d = PyDict_New();\n    if (_d == nullptr) return nullptr;\n",
+            );
+            for (fi, f) in sh.fields.iter().enumerate() {
+                let k_esc = f.name.replace('\\', "\\\\").replace('"', "\\\"");
+                let fn_id = cpp_ident(&f.name);
+                let expr = match f.ty {
+                    PysType::Int => {
+                        format!("PyLong_FromLongLong(static_cast<long long>(_res.{fn_id}))")
+                    }
+                    PysType::Float => format!("PyFloat_FromDouble(_res.{fn_id})"),
+                    PysType::Bool => format!("PyBool_FromLong(_res.{fn_id} ? 1 : 0)"),
+                    _ => unreachable!(),
+                };
+                s.push_str(&format!(
+                    "    PyObject* _rv_{fi} = {expr};\n    if (_rv_{fi} == nullptr || PyDict_SetItemString(_d, \"{k_esc}\", _rv_{fi}) < 0) {{ Py_XDECREF(_rv_{fi}); Py_DECREF(_d); return nullptr; }}\n    Py_DECREF(_rv_{fi});\n"
+                ));
+            }
+            s.push_str("    return _d;\n");
+        }
         _ => unreachable!(),
     }
     s.push_str(&format!(

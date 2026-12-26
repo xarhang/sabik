@@ -88,11 +88,11 @@ struct TypeChecker<'a> {
 
 impl<'a> TypeChecker<'a> {
     fn run(&mut self, module: &ModModule) -> HirModule {
-        // Pass 1: Collect imports, interfaces, classes, type aliases, TypeVar/NewType declarations, and function signatures
+        // Pass 1: Collect imports (including conditional/try/with/match blocks, excluding nested defs/classes),
+        // interfaces, classes, type aliases, TypeVar/NewType declarations, and function signatures
+        self.collect_nested_imports(&module.body);
         for stmt in &module.body {
             match stmt {
-                Stmt::Import(imp) => self.register_import(imp),
-                Stmt::ImportFrom(imp) => self.register_import_from(imp),
                 Stmt::ClassDef(cls) => self.register_class_or_interface(cls),
                 Stmt::TypeAlias(ta) => {
                     if let Expr::Name(n) = ta.name.as_ref() {
@@ -248,6 +248,45 @@ impl<'a> TypeChecker<'a> {
             imports: self.imports.clone(),
             top_level_vars: self.top_level_vars.clone(),
             imported_fn_effects: self.imported_fn_effects.clone(),
+        }
+    }
+
+    fn collect_nested_imports(&mut self, stmts: &[Stmt]) {
+        for stmt in stmts {
+            match stmt {
+                Stmt::Import(imp) => self.register_import(imp),
+                Stmt::ImportFrom(imp) => self.register_import_from(imp),
+                Stmt::If(if_stmt) => {
+                    self.collect_nested_imports(&if_stmt.body);
+                    for clause in &if_stmt.elif_else_clauses {
+                        self.collect_nested_imports(&clause.body);
+                    }
+                }
+                Stmt::Try(t) => {
+                    self.collect_nested_imports(&t.body);
+                    for h in &t.handlers {
+                        let ast::ExceptHandler::ExceptHandler(eh) = h;
+                        self.collect_nested_imports(&eh.body);
+                    }
+                    self.collect_nested_imports(&t.orelse);
+                    self.collect_nested_imports(&t.finalbody);
+                }
+                Stmt::With(w) => self.collect_nested_imports(&w.body),
+                Stmt::For(f) => {
+                    self.collect_nested_imports(&f.body);
+                    self.collect_nested_imports(&f.orelse);
+                }
+                Stmt::While(w) => {
+                    self.collect_nested_imports(&w.body);
+                    self.collect_nested_imports(&w.orelse);
+                }
+                Stmt::Match(m) => {
+                    for case in &m.cases {
+                        self.collect_nested_imports(&case.body);
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -1284,6 +1323,7 @@ impl<'a> TypeChecker<'a> {
                         },
                     );
                 }
+                self.collect_nested_imports(&f.body);
                 for body_stmt in &f.body {
                     self.check_stmt(body_stmt, false);
                 }
@@ -1432,6 +1472,7 @@ impl<'a> TypeChecker<'a> {
             );
         }
 
+        self.collect_nested_imports(&f.body);
         for stmt in &f.body {
             self.check_stmt(stmt, false);
         }
@@ -2507,6 +2548,88 @@ impl<'a> TypeChecker<'a> {
                             PysType::Any
                         }
                     }
+                    PysType::Class(cname) => {
+                        const SUBSCRIPTABLE_CLASSES: &[&str] = &[
+                            "dict",
+                            "list",
+                            "tuple",
+                            "bytes",
+                            "bytearray",
+                            "memoryview",
+                            "str",
+                            "range",
+                            "defaultdict",
+                            "OrderedDict",
+                            "Counter",
+                            "ChainMap",
+                            "UserDict",
+                            "deque",
+                            "UserList",
+                            "Mapping",
+                            "MutableMapping",
+                            "Sequence",
+                            "MutableSequence",
+                            "MappingView",
+                            "ItemsView",
+                            "KeysView",
+                            "ValuesView",
+                            "os._Environ",
+                            "_Environ",
+                            "Morsel",
+                            "BaseCookie",
+                            "SimpleCookie",
+                            "Match",
+                            "Element",
+                            "ConfigParser",
+                            "SectionProxy",
+                            "Message",
+                            "HTTPMessage",
+                            "CaseInsensitiveDict",
+                            "Row",
+                            "NamedTuple",
+                        ];
+                        if let Some(sig) = self.env.lookup_class_method(&cname, "__getitem__") {
+                            sig.return_type.clone()
+                        } else if SUBSCRIPTABLE_CLASSES
+                            .iter()
+                            .any(|b| cname == *b || self.env.is_subclass(&cname, b))
+                        {
+                            PysType::Any
+                        } else {
+                            if self.strict_mode {
+                                let pos = self
+                                    .sm
+                                    .byte_to_pos(self.source, usize::from(s.range().start()));
+                                self.diags.push(Diagnostic::error(
+                                    pos.line,
+                                    pos.column,
+                                    ErrorCode::E007,
+                                    format!("Type '{}' is not subscriptable", cname),
+                                    None,
+                                ));
+                            }
+                            PysType::Any
+                        }
+                    }
+                    PysType::Protocol(proto) => {
+                        if let Some(sig) = proto.methods.get("__getitem__") {
+                            sig.return_type.clone()
+                        } else {
+                            if self.strict_mode {
+                                let pos = self
+                                    .sm
+                                    .byte_to_pos(self.source, usize::from(s.range().start()));
+                                self.diags.push(Diagnostic::error(
+                                    pos.line,
+                                    pos.column,
+                                    ErrorCode::E007,
+                                    format!("Type '{}' is not subscriptable", proto.name),
+                                    None,
+                                ));
+                            }
+                            PysType::Any
+                        }
+                    }
                     PysType::Any | PysType::Unknown => PysType::Any,
                     other => {
                         if self.strict_mode {
@@ -3523,6 +3646,73 @@ impl<'a> TypeChecker<'a> {
             Operator::Div => {
                 if lt.is_numeric() && rt.is_numeric() {
                     PysType::Float
+                } else if matches!(
+                    lt,
+                    PysType::Class(ref c)
+                        if (matches!(
+                            c.as_str(),
+                            "Path"
+                                | "PurePath"
+                                | "PosixPath"
+                                | "WindowsPath"
+                                | "PurePosixPath"
+                                | "PureWindowsPath"
+                        ) || self.env.is_subclass(c, "PurePath")
+                            || self.env.is_subclass(c, "Path"))
+                            && matches!(
+                                rt,
+                                PysType::Str | PysType::Any | PysType::Unknown | PysType::Class(_)
+                            )
+                ) {
+                    lt.clone()
+                } else if let PysType::Class(ref c) = lt {
+                    if let Some(sig) = self.env.lookup_class_method(c, "__truediv__") {
+                        sig.return_type.clone()
+                    } else if let PysType::Class(ref rc) = rt {
+                        if let Some(rsig) = self.env.lookup_class_method(rc, "__rtruediv__") {
+                            rsig.return_type.clone()
+                        } else {
+                            if self.strict_mode {
+                                let pos = self.sm.byte_to_pos(self.source, byte_offset);
+                                self.diags.push(Diagnostic::error(
+                                    pos.line,
+                                    pos.column,
+                                    ErrorCode::E001,
+                                    format!("Unsupported operands for '/': '{}' and '{}'", lt, rt),
+                                    None,
+                                ));
+                            }
+                            PysType::Float
+                        }
+                    } else {
+                        if self.strict_mode {
+                            let pos = self.sm.byte_to_pos(self.source, byte_offset);
+                            self.diags.push(Diagnostic::error(
+                                pos.line,
+                                pos.column,
+                                ErrorCode::E001,
+                                format!("Unsupported operands for '/': '{}' and '{}'", lt, rt),
+                                None,
+                            ));
+                        }
+                        PysType::Float
+                    }
+                } else if let PysType::Class(ref rc) = rt {
+                    if let Some(rsig) = self.env.lookup_class_method(rc, "__rtruediv__") {
+                        rsig.return_type.clone()
+                    } else {
+                        if self.strict_mode {
+                            let pos = self.sm.byte_to_pos(self.source, byte_offset);
+                            self.diags.push(Diagnostic::error(
+                                pos.line,
+                                pos.column,
+                                ErrorCode::E001,
+                                format!("Unsupported operands for '/': '{}' and '{}'", lt, rt),
+                                None,
+                            ));
+                        }
+                        PysType::Float
+                    }
                 } else {
                     if self.strict_mode {
                         let pos = self.sm.byte_to_pos(self.source, byte_offset);

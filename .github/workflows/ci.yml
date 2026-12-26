@@ -75,7 +75,7 @@ jobs:
       - name: Run core tests on macOS (default & standalone)
         run: |
           cargo test --lib --test phase1a_core
-          cargo test --no-default-features --lib --test phase1a_core --test phase5_fastcall_sandbox
+          cargo test --no-default-features --lib --test phase1a_core --test phase5_fastcall_sandbox --test phase6_dogfood_and_vsix
           cargo run --no-default-features -- check examples/valid.pys --format sarif > /dev/null
           cargo run --no-default-features -- audit examples/ai_order_pipeline --json > /dev/null
 
@@ -102,6 +102,6 @@ jobs:
         shell: bash
         run: |
           cargo test --lib --test phase1a_core
-          cargo test --no-default-features --lib --test phase1a_core --test phase5_fastcall_sandbox
+          cargo test --no-default-features --lib --test phase1a_core --test phase5_fastcall_sandbox --test phase6_dogfood_and_vsix
           cargo run --no-default-features -- check examples/valid.pys --format sarif > /dev/null
           cargo run --no-default-features -- audit examples/ai_order_pipeline --json > /dev/null

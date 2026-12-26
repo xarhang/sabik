@@ -126,9 +126,33 @@ jobs:
           name: wheels-sdist
           path: dist
 
+  build-vsix:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (SHA-256)
+        shell: bash
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git fetch --depth 1 origin "${{ github.sha }}"
+          git checkout FETCH_HEAD
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Package VS Code extension (.vsix) & SHA-256 checksum
+        shell: bash
+        run: |
+          python3 scripts/package_vsix.py --out out/
+          (cd out && sha256sum *.vsix > sabik-vscode.vsix.sha256)
+      - name: Upload VSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-vsix
+          path: out/*
+
   publish-github-release:
     name: Publish GitHub Release
-    needs: [build-release, build-wheels, build-sdist]
+    needs: [build-release, build-wheels, build-sdist, build-vsix]
     runs-on: ubuntu-latest
     permissions:
       contents: write

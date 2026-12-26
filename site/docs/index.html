@@ -100,8 +100,10 @@ curl -fsSL https://raw.githubusercontent.com/xarhang/sabik/main/install.sh | sh
 cargo install sabik</code></pre>
 
         <h3>VS Code / Cursor Extension (Syntax + Live LSP)</h3>
-        <p>A zero-dependency extension lives under <code>editors/vscode/</code>. No <code>npm install</code> is required—symlink it and reload your editor to get <code>.pys</code> highlighting, live error diagnostics, Quick Fix code actions, Go to Definition (local &amp; cross-file), auto-complete, and execution-tier hover via <code>sabik lsp</code>:</p>
-        <pre data-lang="bash" data-title="Link local VS Code extension" data-copy><code>ln -s "$(pwd)/editors/vscode" ~/.vscode/extensions/sabik-vscode-0.1.3</code></pre>
+        <p>A zero-dependency extension lives under <code>editors/vscode/</code>. No <code>npm install</code> is required—install the packaged <code>.vsix</code> from GitHub Releases (or build it with <code>python3 scripts/package_vsix.py --out dist/</code>) and reload your editor to get <code>.pys</code> highlighting, live error diagnostics, Quick Fix code actions, Go to Definition (local &amp; cross-file), auto-complete, and execution-tier hover via <code>sabik lsp</code>:</p>
+        <pre data-lang="bash" data-title="Install VS Code extension (.vsix)" data-copy><code>code --install-extension sabik-vscode-0.1.3.vsix
+# Or build locally (Python stdlib only):
+python3 scripts/package_vsix.py --out dist/</code></pre>
         <p>If <code>sabik</code> is not on your shell <code>PATH</code>, set <code>"sabik.lsp.path": "/path/to/sabik"</code> in your editor settings.</p>
       </section>
 

@@ -168,10 +168,17 @@ def _pys_buf_ptr(obj, slice_cls, expected_kind, writable):
                     | NativeType::Bool
                     | NativeType::SliceI64
                     | NativeType::SliceF64
+                    | NativeType::Struct(_)
+                    | NativeType::StructVal(_)
             )
         }) && matches!(
             spec.ret,
-            NativeType::I64 | NativeType::F64 | NativeType::Bool | NativeType::Void
+            NativeType::I64
+                | NativeType::F64
+                | NativeType::Bool
+                | NativeType::Void
+                | NativeType::Struct(_)
+                | NativeType::StructVal(_)
         );
         if supports_fastcall {
             out.push_str(&format!(
@@ -232,6 +239,15 @@ def _pys_buf_ptr(obj, slice_cls, expected_kind, writable):
                     call_args.push(format!("_sl_{}", p.name));
                 }
                 NativeType::Struct(sh) | NativeType::StructVal(sh) => {
+                    for f in &sh.fields {
+                        if f.ty == crate::frontend::types::PysType::Int {
+                            out.push_str(&format!(
+                                "        if {n}[{k:?}] > 9223372036854775807 or {n}[{k:?}] < -9223372036854775808: return _fb({all_params})\n",
+                                n = p.name,
+                                k = f.name,
+                            ));
+                        }
+                    }
                     let field_vals: Vec<String> = sh
                         .fields
                         .iter()

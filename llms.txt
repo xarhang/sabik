@@ -37,7 +37,7 @@ Sabik (`sabik`) is a strict static type checker and hybrid C++20 hot-loop compil
    - `@pure` rejects transitive side effects (`fs_read`, `fs_write`, `net`, `env`, `subprocess`, `ffi_ctypes`, `dynamic_exec`) (`E011`).
    - `@allow("fs_read")` limits transitive effects to the declared capabilities (`E011`).
    - `for i in par_range(n):` allows loop-local nested loops, `out[i]`, 2D `out[i * cols + j]`, `min`/`max` & `@fast_math` float `+=` reductions; rejects races & `out[j]` (`E012`).
-   - C++20 lowers `break`/`continue`, ternary, chained cmp, `for x in arr:`, extended `math.*`, `min`/`max`, and struct/buffer helpers (`METH_FASTCALL` `Py_buffer` if `Python.h` found, else `ctypes` + `array.array` fast-path).
+   - C++20 lowers `break`/`continue`, ternary, chained cmp, `for x in arr:`, extended `math.*`, `min`/`max`, and struct/buffer helpers (`METH_FASTCALL` `Py_buffer`/structs if `Python.h` found, else `ctypes` + `array.array` fast-path).
 
 ## CLI Commands
 - `sabik docs [--llm | --llm-full]` — print concise or complete AI-readable docs.

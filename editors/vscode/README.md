@@ -2,13 +2,20 @@
 
 Provides `.pys` syntax highlighting (`interface`, `i64_array`, `f64_array`, `par_range`, `parse_json`, `schema_of`, `@pure`, `@allow`, `@fast_math`, plus full Python 3.14 syntax), indentation rules, and a zero-dependency LSP client wired to `sabik lsp` for live type/capability diagnostics and execution-tier hover info.
 
-## Local Install
+## Install from `.vsix`
 
 1. Install `sabik` (e.g. via `pip install sabik`, `./install.sh`, or `cargo install sabik` so `sabik` is on your `PATH`).
-2. Copy or symlink this folder into your VS Code / Cursor extensions directory:
+2. Download `sabik-vscode-0.1.3.vsix` from [GitHub Releases](https://github.com/xarhang/sabik/releases) (or package it locally with zero dependencies via Python stdlib: `python3 scripts/package_vsix.py --out dist/`).
+3. Install the archive into VS Code / Cursor:
    ```bash
-   ln -s "$(pwd)/editors/vscode" ~/.vscode/extensions/sabik-vscode-0.1.3
+   code --install-extension sabik-vscode-0.1.3.vsix
    ```
-3. Reload the editor window (`Developer: Reload Window`).
+4. Reload the editor window (`Developer: Reload Window`).
+
+## Local Dev Symlink
+
+```bash
+ln -s "$(pwd)/editors/vscode" ~/.vscode/extensions/sabik-vscode-0.1.3
+```
 
 If `sabik` is not on your `PATH`, set `"sabik.lsp.path": "/path/to/sabik"` in your editor `settings.json`.

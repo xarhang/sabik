@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Zero-Dependency `.vsix` Packager (`scripts/package_vsix.py`, `.github/workflows/release.yml`):** Added stdlib-only VS Code / Cursor `.vsix` packager (`zipfile` + XML manifest), wired `build-vsix` (+ SHA-256 checksum) into GitHub Releases, and documented `code --install-extension` across `editors/vscode/README.md`, `README.md`, and `site/docs/index.html`.
+- **`METH_FASTCALL` for Scalar `interface` Structs (`cpp_gen.rs`, `bridge.rs`, `compiler.rs`):** Extended CPython C-API `METH_FASTCALL` shims to unpack/repack scalar `interface` dicts via `PyDict_Check` / `PyDict_GetItemString` / `PyDict_New` (with BigInt overflow fallback in both C-API and `ctypes` bridge; cache key bumped `v10` → `v11`), plus `tests/phase6_dogfood_and_vsix.rs` wired onto `macos` and `windows` CI.
+
+### Fixed
+- **Real-World `--strict` False Positives (`src/frontend/type_checker.rs`):** Audited 681 files across `psf/requests`, `pallets/click`, and `fastapi/typer` (`0` panics / `0` `E008` / idempotent `fmt`) and fixed 3 `--strict` false positives:
+  1. `pathlib.Path` / `PurePath` `/` (`Operator::Div`) and custom `__truediv__` / `__rtruediv__` methods no longer emit false `E001`.
+  2. `Expr::Subscript` now allows classes defining/inheriting `__getitem__`, `Protocol` `__getitem__`, and known subscriptable stdlib containers (`defaultdict`, `OrderedDict`, `Counter`, `deque`, `Morsel`, `Match`, `os._Environ`, etc.) instead of emitting false `E007`.
+  3. Added lexical `collect_nested_imports` so conditional/guarded top-level imports (`if`/`try`/`with`/`match`) and function/method-local imports are bound without leaking out of functions or causing false `E005`.
+
 ## [0.1.3] - 2026-12-19
 
 ### Added

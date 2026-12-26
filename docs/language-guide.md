@@ -130,7 +130,7 @@ def par_sum_sq(n: int) -> int:
 - Use `sabik inspect <file> --target cpp` to view the exact C++20 code generated.
 - Pure `static inline` helpers can take buffers or `interface` structs and return `interface` structs by value (including top-level native functions returning scalar `interface` structs).
 - `par_range` supports `+=` (integer and `@fast_math` float), `min`/`max` reductions, 1D `out[i]`, and 2D row-disjoint `out[i * cols + j]` writes.
-- Scalar and `i64_array`/`f64_array` buffer native functions automatically try CPython C-API `METH_FASTCALL` (`Py_buffer`) bindings when `Python.h` is detected at compile time (transparently falling back to `ctypes.CDLL` with a direct `array.array` fast-path; set `SABIK_NO_CAPI=1` to disable).
+- Scalar, `i64_array`/`f64_array` buffer, and scalar `interface` struct native functions automatically try CPython C-API `METH_FASTCALL` (`Py_buffer` / `PyDict_*`) bindings when `Python.h` is detected at compile time (transparently falling back to `ctypes.CDLL` with a direct `array.array` fast-path and `i64` field overflow guards; set `SABIK_NO_CAPI=1` to disable).
 - Non-reductive shared mutations, `outer_vars` overwrites, and mutating helper calls inside `par_range` are rejected at compile time with `E012`.
 - Without a C++ compiler (or with `SABIK_NO_CXX=1`), functions fall back cleanly to CPython with identical semantics.
 

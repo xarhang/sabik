@@ -130,7 +130,7 @@ pub fn compile_or_load_region(
         "nocapi"
     };
     let key_input = format!(
-        "v10|{}|{}|{}|{}|{}",
+        "v11|{}|{}|{}|{}|{}",
         cpu_fp,
         capi_tag,
         if region.spec.fast_math {
