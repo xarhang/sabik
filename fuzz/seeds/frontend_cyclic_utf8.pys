@@ -1,0 +1,11 @@
+class A(B):
+    pass
+
+class B(A):
+    pass
+
+type Loop = list[Loop]
+
+def f(a: A, b: B, x: Loop) -> int:
+    msg = "ສະບາຍດີ🚀🇱🇦"
+    return len(msg) + int(a == b)

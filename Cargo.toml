@@ -8,6 +8,7 @@ repository = "https://github.com/xarhang/sabik"
 readme = "README.md"
 keywords = ["python", "type-checker", "compiler", "sandbox", "mcp"]
 categories = ["compilers", "development-tools"]
+exclude = ["fuzz/**"]
 
 [lib]
 name = "sabik"

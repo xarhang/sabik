@@ -1,0 +1,14 @@
+interface User:
+    name: str
+    age: int
+    email: str | None = None
+
+def format_user(u: { name: str, age: int }) -> str:
+    return f"{u['name']}:{u['age']:02d}"
+
+@pure
+def dot(a: f64_array, b: f64_array) -> float:
+    acc = 0.0
+    for i in range(len(a)):
+        acc += a[i] * b[i]
+    return acc

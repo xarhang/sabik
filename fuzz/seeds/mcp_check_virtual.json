@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sabik_check_virtual","arguments":{"filename":"a.pys","code":"def f(x: int) -> int:\n    return x + 1\n"}}}

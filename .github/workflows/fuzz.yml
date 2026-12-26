@@ -1,0 +1,258 @@
+name: Fuzzing (Nightly cargo-fuzz + Deep 5-Layer)
+
+on:
+  schedule:
+    # Run once per night at 18:37 UTC (01:37 AM Laos) — 15h away from xarhang/bareJS (03:23 UTC)
+    # and off-minute :37 to avoid GitHub Actions :00 queue spikes.
+    - cron: "37 18 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: "Seconds per cargo-fuzz target (clamped to 30..2700)"
+        required: false
+        default: "300"
+        type: string
+      run_deep_5layer:
+        description: "Also run deep 5-layer differential/sanitizer suite (SCALE=10)"
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: sabik-fuzz-${{ github.event_name == 'schedule' && format('nightly-{0}', github.run_id) || github.event_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-fuzz:
+    name: libFuzzer (${{ matrix.target }})
+    if: github.repository == 'xarhang/sabik'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      # Keep at most 2/20 Linux slots busy and never touch macOS runners.
+      max-parallel: 2
+      matrix:
+        target:
+          - fuzz_frontend_fmt
+          - fuzz_codegen_cpp
+          - fuzz_lsp_stateful
+          - fuzz_mcp_jsonrpc
+    steps:
+      - name: Checkout repository (SHA-256)
+        shell: bash
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git fetch --depth 1 origin "${{ github.sha }}"
+          git checkout FETCH_HEAD
+
+      - uses: dtolnay/rust-toolchain@nightly
+
+      - name: Cache cargo-fuzz binary
+        id: cache-cfuzz
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-bin-linux-x86_64-v1
+
+      - name: Install cargo-fuzz
+        if: steps.cache-cfuzz.outputs.cache-hit != 'true'
+        run: cargo install cargo-fuzz --locked
+
+      - name: Cache fuzz build artifacts
+        uses: actions/cache@v4
+        with:
+          path: fuzz/target
+          key: fuzz-target-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.toml', 'src/**') }}
+          restore-keys: |
+            fuzz-target-${{ matrix.target }}-
+
+      - name: Restore fuzz corpus
+        uses: actions/cache/restore@v4
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            fuzz-corpus-${{ matrix.target }}-
+
+      - name: Seed corpus
+        shell: bash
+        run: |
+          mkdir -p "fuzz/corpus/${{ matrix.target }}" "fuzz/artifacts/${{ matrix.target }}" "fuzz-out/${{ matrix.target }}"
+          cp -n fuzz/seeds/* "fuzz/corpus/${{ matrix.target }}/" || true
+          find examples -type f \( -name '*.pys' -o -name '*.py' \) -exec cp -n {} "fuzz/corpus/${{ matrix.target }}/" \; || true
+
+      - name: Run coverage-guided cargo-fuzz
+        id: run_fuzz
+        shell: bash
+        env:
+          INPUT_SECONDS: ${{ inputs.seconds }}
+        run: |
+          SECS="${INPUT_SECONDS:-300}"
+          if ! [[ "$SECS" =~ ^[0-9]+$ ]]; then
+            SECS=300
+          fi
+          if [ "$SECS" -lt 30 ]; then SECS=30; fi
+          if [ "$SECS" -gt 2700 ]; then SECS=2700; fi
+          echo "Running ${{ matrix.target }} for ${SECS}s..."
+          set +e
+          cargo +nightly fuzz run "${{ matrix.target }}" -- \
+            -dict=fuzz/sabik.dict \
+            -max_total_time="$SECS" \
+            -rss_limit_mb=2048 \
+            -timeout=15 \
+            -max_len=8192 2>&1 | tee "fuzz-out/${{ matrix.target }}/fuzz.log"
+          STATUS=${PIPESTATUS[0]}
+          set -e
+          echo "status=$STATUS" >> "$GITHUB_OUTPUT"
+          if [ "$STATUS" -ne 0 ]; then
+            echo "::warning::cargo-fuzz exited with $STATUS on ${{ matrix.target }}"
+          fi
+
+      - name: Verify crash (2x replay) & minimize PoC
+        if: steps.run_fuzz.outputs.status != '0'
+        shell: bash
+        run: |
+          TARGET="${{ matrix.target }}"
+          FOUND_VERIFIED=0
+          for CRASH in fuzz/artifacts/"$TARGET"/*; do
+            [ -f "$CRASH" ] || continue
+            echo "Verifying crash artifact: $CRASH"
+            set +e
+            cargo +nightly fuzz run "$TARGET" "$CRASH" -- -timeout=15 -rss_limit_mb=2048 > "fuzz-out/$TARGET/replay1.log" 2>&1
+            R1=$?
+            cargo +nightly fuzz run "$TARGET" "$CRASH" -- -timeout=15 -rss_limit_mb=2048 > "fuzz-out/$TARGET/replay2.log" 2>&1
+            R2=$?
+            set -e
+            if [ "$R1" -ne 0 ] && [ "$R2" -ne 0 ]; then
+              FOUND_VERIFIED=1
+              POC="fuzz-out/$TARGET/minimized_poc.bin"
+              cp "$CRASH" "$POC"
+              timeout 120 cargo +nightly fuzz tmin "$TARGET" "$POC" -- -timeout=15 -rss_limit_mb=2048 > "fuzz-out/$TARGET/tmin.log" 2>&1 || true
+              B64=$(base64 -w0 "$POC" 2>/dev/null || base64 "$POC" | tr -d '\n')
+              {
+                echo "### Verified Crash in \`$TARGET\`"
+                echo ""
+                echo "- Artifact: \`$(basename "$CRASH")\` (replayed 2x: \`exit $R1\`, \`exit $R2\`)"
+                echo "- Minimized size: \`$(wc -c < "$POC")\` bytes"
+                echo "- Replay command: \`cargo +nightly fuzz run $TARGET minimized_poc.bin\`"
+                echo ""
+                echo "<details><summary>Base64 PoC</summary>"
+                echo ""
+                echo "\`\`\`text"
+                echo "$B64"
+                echo "\`\`\`"
+                echo "</details>"
+                echo ""
+                echo "\`\`\`text"
+                tail -n 30 "fuzz-out/$TARGET/replay1.log"
+                echo "\`\`\`"
+              } > "fuzz-out/$TARGET/report.md"
+              break
+            fi
+          done
+          if [ "$FOUND_VERIFIED" -eq 1 ]; then
+            exit 1
+          fi
+          echo "No deterministic crash artifact verified; check fuzz.log for infrastructure error."
+          exit "${{ steps.run_fuzz.outputs.status }}"
+
+      - name: Upload verified PoC artifact
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-poc-${{ matrix.target }}
+          path: fuzz-out/${{ matrix.target }}
+          retention-days: 14
+
+      - name: Compact corpus (-merge=1)
+        if: success()
+        shell: bash
+        run: |
+          mkdir -p fuzz/corpus_min
+          cargo +nightly fuzz run "${{ matrix.target }}" fuzz/corpus_min "fuzz/corpus/${{ matrix.target }}" -- \
+            -merge=1 -rss_limit_mb=2048 -timeout=15 -max_len=8192 || true
+          rm -rf "fuzz/corpus/${{ matrix.target }}"
+          mv fuzz/corpus_min "fuzz/corpus/${{ matrix.target }}"
+
+      - name: Save compacted corpus
+        if: success()
+        uses: actions/cache/save@v4
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+  deep-five-layer:
+    name: Deep 5-Layer Differential & Sanitizers (SCALE=10)
+    if: github.repository == 'xarhang/sabik' && (github.event_name == 'schedule' || inputs.run_deep_5layer != false)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository (SHA-256)
+        shell: bash
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git fetch --depth 1 origin "${{ github.sha }}"
+          git checkout FETCH_HEAD
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Run deep 5-layer fuzzing (g++ & clang++ ASan/UBSan/TSan)
+        env:
+          SABIK_FUZZ_SCALE: "10"
+          SABIK_FUZZ_POC_DIR: fuzz-out/deep-pocs
+        run: cargo test --test phase7_five_layer_fuzz -- --nocapture
+      - name: Upload deep 5-layer PoCs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-poc-deep-5layer
+          path: fuzz-out/deep-pocs
+          if-no-files-found: ignore
+          retention-days: 14
+
+  report-findings:
+    name: Report verified fuzz findings
+    needs: [cargo-fuzz, deep-five-layer]
+    if: always() && github.repository == 'xarhang/sabik' && (needs.cargo-fuzz.result == 'failure' || needs.deep-five-layer.result == 'failure')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Download PoC artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: fuzz-poc-*
+          path: fuzz-reports
+          merge-multiple: true
+      - name: Open or update GitHub Issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          TITLE="[Fuzz-Hunter] Verified crash or discrepancy found"
+          {
+            echo "Triggered by \`${EVENT_NAME}\` · [View GitHub Actions Run](${RUN_URL})"
+            echo ""
+            if find fuzz-reports -name 'report.md' | grep -q .; then
+              find fuzz-reports -name 'report.md' | sort | xargs cat
+            else
+              echo "A fuzz job failed; inspect the [workflow logs](${RUN_URL}) and downloaded artifacts."
+            fi
+          } > /tmp/sabik-fuzz-issue.md
+          gh label create fuzz-hunter --color d93f0b --description "Verified findings from nightly cargo-fuzz & 5-layer fuzzing" --force || true
+          EXISTING=$(gh issue list --label fuzz-hunter --state open --search "Fuzz-Hunter in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body-file /tmp/sabik-fuzz-issue.md
+          else
+            gh issue create --title "$TITLE" --label fuzz-hunter --body-file /tmp/sabik-fuzz-issue.md
+          fi

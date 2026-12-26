@@ -14,3 +14,10 @@ __pycache__/
 # Local PyStrict caches & editor files
 .pys/
 .DS_Store
+
+# Fuzzing build outputs, corpora & crash artifacts
+fuzz/target/
+fuzz/corpus/
+fuzz/corpus_min/
+fuzz/artifacts/
+fuzz-out/
