@@ -911,6 +911,19 @@ impl<'a> TypeChecker<'a> {
     }
 
     fn lookup_method_overloads(&self, cname: &str, mname: &str) -> Option<Vec<FunctionSig>> {
+        let mut visited = HashSet::new();
+        self.lookup_method_overloads_inner(cname, mname, &mut visited)
+    }
+
+    fn lookup_method_overloads_inner(
+        &self,
+        cname: &str,
+        mname: &str,
+        visited: &mut HashSet<String>,
+    ) -> Option<Vec<FunctionSig>> {
+        if !visited.insert(cname.to_string()) {
+            return None;
+        }
         if let Some(v) = self
             .env
             .class_method_overloads
@@ -920,7 +933,7 @@ impl<'a> TypeChecker<'a> {
         }
         if let Some(parents) = self.env.class_parents.get(cname) {
             for p in parents {
-                if let Some(v) = self.lookup_method_overloads(p, mname) {
+                if let Some(v) = self.lookup_method_overloads_inner(p, mname, visited) {
                     return Some(v);
                 }
             }

@@ -13,7 +13,7 @@ pub fn format_pys_source(source: &str) -> String {
     let mut blank_run = 0usize;
 
     for raw_line in normalized.lines() {
-        let trimmed_end = raw_line.trim_end_matches([' ', '\t']);
+        let trimmed_end = raw_line.trim_end_matches([' ', '\t', '\r']);
         if trimmed_end.is_empty() {
             if in_triple.is_some() {
                 formatted_lines.push(String::new());
@@ -66,10 +66,10 @@ pub fn format_pys_source(source: &str) -> String {
 
         // Enforce 2 blank lines before top-level `def`/`async def`/`class`/`interface`
         let is_top_decl = indent_spaces == 0
-            && (content.starts_with("def ")
-                || content.starts_with("async def ")
-                || content.starts_with("class ")
-                || content.starts_with("interface "));
+            && (formatted_content.starts_with("def ")
+                || formatted_content.starts_with("async def ")
+                || formatted_content.starts_with("class ")
+                || formatted_content.starts_with("interface "));
         if is_top_decl && !formatted_lines.is_empty() {
             let prev_is_decorator = formatted_lines
                 .iter()

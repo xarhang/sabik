@@ -117,8 +117,30 @@ fn is_ident_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
-fn ident_at_position(text: &str, line_0: usize, char_0: usize) -> Option<String> {
+fn utf16_col_to_char_idx(line: &str, utf16_col: usize) -> usize {
+    let mut u16_pos = 0usize;
+    let mut char_idx = 0usize;
+    for ch in line.chars() {
+        let width = ch.len_utf16();
+        if u16_pos + width > utf16_col {
+            return char_idx;
+        }
+        u16_pos += width;
+        char_idx += 1;
+        if u16_pos == utf16_col {
+            return char_idx;
+        }
+    }
+    char_idx
+}
+
+fn char_idx_to_utf16_col(line: &str, char_idx: usize) -> usize {
+    line.chars().take(char_idx).map(|c| c.len_utf16()).sum()
+}
+
+fn ident_at_position(text: &str, line_0: usize, utf16_col: usize) -> Option<String> {
     let line = text.lines().nth(line_0)?;
+    let char_0 = utf16_col_to_char_idx(line, utf16_col);
     let chars: Vec<char> = line.chars().collect();
     if chars.is_empty() {
         return None;
@@ -1139,11 +1161,15 @@ fn find_ident_ranges_in_text(text: &str, ident: &str) -> Vec<(usize, usize, usiz
     edits
 }
 
-fn resolve_prepare_rename(uri: &str, line_0: usize, char_0: usize, state: &LspState) -> Value {
+fn resolve_prepare_rename(uri: &str, line_0: usize, utf16_col: usize, state: &LspState) -> Value {
     let Some(text) = state.documents.get(uri) else {
         return Value::Null;
     };
-    let Some(ident) = ident_at_position(text, line_0, char_0) else {
+    let Some(line) = text.lines().nth(line_0) else {
+        return Value::Null;
+    };
+    let char_0 = utf16_col_to_char_idx(line, utf16_col);
+    let Some(ident) = ident_at_position(text, line_0, utf16_col) else {
         return Value::Null;
     };
     if is_keyword_or_builtin(&ident) {
@@ -1153,10 +1179,12 @@ fn resolve_prepare_rename(uri: &str, line_0: usize, char_0: usize, state: &LspSt
         .into_iter()
         .find(|(l, s, e)| *l == line_0 && char_0 >= *s && char_0 <= *e)
     {
+        let su = char_idx_to_utf16_col(line, s);
+        let eu = char_idx_to_utf16_col(line, e);
         return json!({
             "range": {
-                "start": { "line": l, "character": s },
-                "end": { "line": l, "character": e }
+                "start": { "line": l, "character": su },
+                "end": { "line": l, "character": eu }
             },
             "placeholder": ident
         });
@@ -1167,7 +1195,7 @@ fn resolve_prepare_rename(uri: &str, line_0: usize, char_0: usize, state: &LspSt
 fn resolve_rename(
     uri: &str,
     line_0: usize,
-    char_0: usize,
+    utf16_col: usize,
     new_name: &str,
     state: &LspState,
 ) -> Value {
@@ -1177,20 +1205,22 @@ fn resolve_rename(
     let Some(text) = state.documents.get(uri) else {
         return Value::Null;
     };
-    let Some(ident) = ident_at_position(text, line_0, char_0) else {
+    let Some(ident) = ident_at_position(text, line_0, utf16_col) else {
         return Value::Null;
     };
     if is_keyword_or_builtin(&ident) {
         return Value::Null;
     }
     let mut changes: serde_json::Map<String, Value> = serde_json::Map::new();
+    let doc_lines: Vec<&str> = text.lines().collect();
     let doc_edits: Vec<Value> = find_ident_ranges_in_text(text, &ident)
         .into_iter()
         .map(|(l, s, e)| {
+            let line_s = doc_lines.get(l).copied().unwrap_or("");
             json!({
                 "range": {
-                    "start": { "line": l, "character": s },
-                    "end": { "line": l, "character": e }
+                    "start": { "line": l, "character": char_idx_to_utf16_col(line_s, s) },
+                    "end": { "line": l, "character": char_idx_to_utf16_col(line_s, e) }
                 },
                 "newText": new_name
             })
@@ -1204,13 +1234,15 @@ fn resolve_rename(
         for (other_uri, other_doc) in &state.cache {
             if other_uri != uri && !stem.is_empty() && other_doc.imported_modules.contains(&stem) {
                 if let Some(other_text) = state.documents.get(other_uri) {
+                    let olines: Vec<&str> = other_text.lines().collect();
                     let oedits: Vec<Value> = find_ident_ranges_in_text(other_text, &ident)
                         .into_iter()
                         .map(|(l, s, e)| {
+                            let line_s = olines.get(l).copied().unwrap_or("");
                             json!({
                                 "range": {
-                                    "start": { "line": l, "character": s },
-                                    "end": { "line": l, "character": e }
+                                    "start": { "line": l, "character": char_idx_to_utf16_col(line_s, s) },
+                                    "end": { "line": l, "character": char_idx_to_utf16_col(line_s, e) }
                                 },
                                 "newText": new_name
                             })
@@ -1387,11 +1419,21 @@ pub fn run_lsp_stdio_server() -> io::Result<()> {
                 content_len = val.trim().parse().unwrap_or(0);
             }
         }
+        const MAX_LSP_BODY_BYTES: usize = 16 * 1024 * 1024;
         if content_len == 0 {
             continue;
         }
+        if content_len > MAX_LSP_BODY_BYTES {
+            eprintln!("warning: oversized LSP message ({content_len} bytes); closing stream");
+            return Ok(());
+        }
         let mut body = vec![0u8; content_len];
-        reader.read_exact(&mut body)?;
+        if let Err(e) = reader.read_exact(&mut body) {
+            if e.kind() == io::ErrorKind::UnexpectedEof {
+                return Ok(());
+            }
+            return Err(e);
+        }
         if let Ok(msg) = serde_json::from_slice::<Value>(&body) {
             if msg.get("method").and_then(|m| m.as_str()) == Some("exit") {
                 return Ok(());

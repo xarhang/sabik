@@ -126,9 +126,63 @@ fn sha256_hex_py(data: &str) -> String {
     sha256_hex(data.as_bytes())
 }
 
+/// Detect integers outside JSON string literals with >= 19 digits (no `.`/`e`/`E`),
+/// which `serde_json` would silently widen to `f64` instead of arbitrary-precision Python `int`.
+fn has_huge_json_int(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    let mut in_str = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        if b.is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            let is_float = i < bytes.len() && matches!(bytes[i], b'.' | b'e' | b'E');
+            if !is_float && (i - start) >= 19 {
+                return true;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Single-pass Rust JSON parser (`serde_json`) returning native Python objects directly.
+/// Falls back to RFC-8259 strict `json.loads` when encountering integers exceeding `i64`/`u64`
+/// so huge integers remain exact arbitrary-precision Python `int` objects.
 #[pyfunction]
 fn json_loads<'py>(py: Python<'py>, raw: &str) -> PyResult<Bound<'py, PyAny>> {
+    if has_huge_json_int(raw) {
+        let json_mod = py.import("json")?;
+        let kwargs = PyDict::new(py);
+        let globals = PyDict::new(py);
+        py.run(
+            c"def _rc(c): raise ValueError(f'Non-standard JSON constant not allowed: {c}')",
+            Some(&globals),
+            None,
+        )?;
+        kwargs.set_item("parse_constant", globals.get_item("_rc")?)?;
+        return json_mod.call_method("loads", (raw,), Some(&kwargs));
+    }
     let mut de = serde_json::Deserializer::from_str(raw);
     let val = PyJsonSeed { py }
         .deserialize(&mut de)

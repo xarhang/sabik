@@ -663,16 +663,50 @@ impl TypeEnv {
     }
 
     pub fn is_subclass(&self, sub: &str, sup: &str) -> bool {
+        let mut visited = std::collections::HashSet::new();
+        self.is_subclass_inner(sub, sup, &mut visited)
+    }
+
+    fn is_subclass_inner<'a, 'b>(
+        &'a self,
+        sub: &'b str,
+        sup: &str,
+        visited: &mut std::collections::HashSet<&'b str>,
+    ) -> bool
+    where
+        'a: 'b,
+    {
         if sub == sup || sup == "object" {
             return true;
         }
+        if !visited.insert(sub) {
+            return false;
+        }
         if let Some(parents) = self.class_parents.get(sub) {
-            return parents.iter().any(|p| self.is_subclass(p, sup));
+            return parents
+                .iter()
+                .any(|p| self.is_subclass_inner(p, sup, visited));
         }
         false
     }
 
     pub fn lookup_class_method(&self, class_name: &str, method: &str) -> Option<&FunctionSig> {
+        let mut visited = std::collections::HashSet::new();
+        self.lookup_class_method_inner(class_name, method, &mut visited)
+    }
+
+    fn lookup_class_method_inner<'a, 'b>(
+        &'a self,
+        class_name: &'b str,
+        method: &str,
+        visited: &mut std::collections::HashSet<&'b str>,
+    ) -> Option<&'a FunctionSig>
+    where
+        'a: 'b,
+    {
+        if !visited.insert(class_name) {
+            return None;
+        }
         if let Some(sig) = self
             .class_methods
             .get(class_name)
@@ -682,7 +716,7 @@ impl TypeEnv {
         }
         if let Some(parents) = self.class_parents.get(class_name) {
             for p in parents {
-                if let Some(sig) = self.lookup_class_method(p, method) {
+                if let Some(sig) = self.lookup_class_method_inner(p, method, visited) {
                     return Some(sig);
                 }
             }
@@ -691,12 +725,28 @@ impl TypeEnv {
     }
 
     pub fn lookup_class_attr(&self, class_name: &str, attr: &str) -> Option<&PysType> {
+        let mut visited = std::collections::HashSet::new();
+        self.lookup_class_attr_inner(class_name, attr, &mut visited)
+    }
+
+    fn lookup_class_attr_inner<'a, 'b>(
+        &'a self,
+        class_name: &'b str,
+        attr: &str,
+        visited: &mut std::collections::HashSet<&'b str>,
+    ) -> Option<&'a PysType>
+    where
+        'a: 'b,
+    {
+        if !visited.insert(class_name) {
+            return None;
+        }
         if let Some(ty) = self.classes.get(class_name).and_then(|m| m.get(attr)) {
             return Some(ty);
         }
         if let Some(parents) = self.class_parents.get(class_name) {
             for p in parents {
-                if let Some(ty) = self.lookup_class_attr(p, attr) {
+                if let Some(ty) = self.lookup_class_attr_inner(p, attr, visited) {
                     return Some(ty);
                 }
             }

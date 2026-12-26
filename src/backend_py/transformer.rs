@@ -259,7 +259,8 @@ pub fn emit_runtime_python(
     let mut header = String::new();
     header.push_str("from __future__ import annotations\n");
     header.push_str("import array as _pys_array, json as _pys_json, types as _pys_types, typing as _pys_typing\n");
-    header.push_str("try:\n    import pys_native as _pys_native_mod\n    _pys_json_loads = _pys_native_mod.json_loads\nexcept ImportError:\n    _pys_json_loads = _pys_json.loads\n");
+    header.push_str("def _pys_reject_json_const(_c):\n    raise ValueError(f\"Non-standard JSON constant not allowed: {_c}\")\n");
+    header.push_str("try:\n    import pys_native as _pys_native_mod\n    _pys_json_loads = _pys_native_mod.json_loads\nexcept ImportError:\n    def _pys_json_loads(_raw):\n        return _pys_json.loads(_raw, parse_constant=_pys_reject_json_const)\n");
     header.push_str("from dataclasses import dataclass\n");
     header.push_str("from enum import Enum, IntEnum, StrEnum\n");
     header.push_str("from typing import Any, Callable, Concatenate, Final, Generic, Literal, NewType, NotRequired, Optional, ParamSpec, Protocol, Required, Self, TypedDict, TypeGuard, TypeVar, Union, overload\n");
