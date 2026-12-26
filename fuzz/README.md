@@ -21,4 +21,4 @@ cargo +nightly fuzz tmin fuzz_frontend_fmt fuzz/artifacts/fuzz_frontend_fmt/<cra
 ```
 
 ## GitHub Actions
-`.github/workflows/fuzz.yml` runs automatically once per night at `18:37 UTC` (`01:37 AM` Laos — 15 hours separated from `xarhang/bareJS` at `03:23 UTC`), capped at `max-parallel: 2` on `ubuntu-latest` only (never touches macOS runners), with cached & `-merge=1` compacted corpora. Any crash is replayed 2× to rule out flakiness, minimized via `cargo fuzz tmin`, uploaded as a PoC artifact, and reported in a `[Fuzz-Hunter]` GitHub Issue.
+`.github/workflows/fuzz.yml` runs automatically once per night at `22:37 UTC` (`05:37 AM` Laos — ~4.5 hours before `xarhang/bareJS` at `03:23 UTC`), capped at `max-parallel: 1` on `ubuntu-latest` only (never touches macOS runners), with cached & `-merge=1` compacted corpora. Any crash is replayed 2× to rule out flakiness, minimized via `cargo fuzz tmin`, uploaded as a PoC artifact, and reported in a `[Fuzz-Hunter]` GitHub Issue.
