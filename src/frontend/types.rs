@@ -113,6 +113,7 @@ pub enum PysType {
     I64Array,
     F64Array,
     List(Box<PysType>),
+    Sequence(Box<PysType>),
     Set(Box<PysType>),
     Dict(Box<PysType>, Box<PysType>),
     Tuple(Vec<PysType>),
@@ -213,6 +214,7 @@ impl PysType {
         match self {
             PysType::TypeVar(name) => bindings.get(name).cloned().unwrap_or_else(|| self.clone()),
             PysType::List(a) => PysType::List(Box::new(a.substitute(bindings))),
+            PysType::Sequence(a) => PysType::Sequence(Box::new(a.substitute(bindings))),
             PysType::Set(a) => PysType::Set(Box::new(a.substitute(bindings))),
             PysType::Dict(k, v) => PysType::Dict(
                 Box::new(k.substitute(bindings)),
@@ -258,6 +260,25 @@ impl PysType {
                 }
             }
             (PysType::List(p), PysType::List(a)) => Self::unify_type_vars(p, a, bindings),
+            (PysType::Sequence(p), PysType::Sequence(a))
+            | (PysType::Sequence(p), PysType::List(a))
+            | (PysType::Sequence(p), PysType::Set(a))
+            | (PysType::Sequence(p), PysType::VarTuple(a)) => Self::unify_type_vars(p, a, bindings),
+            (PysType::Sequence(p), PysType::Tuple(as_)) => {
+                for a in as_ {
+                    Self::unify_type_vars(p, a, bindings);
+                }
+            }
+            (PysType::Sequence(p), PysType::Str) => {
+                Self::unify_type_vars(p, &PysType::Str, bindings);
+            }
+            (PysType::Sequence(p), PysType::Bytes) | (PysType::Sequence(p), PysType::I64Array) => {
+                Self::unify_type_vars(p, &PysType::Int, bindings);
+            }
+            (PysType::Sequence(p), PysType::F64Array) => {
+                Self::unify_type_vars(p, &PysType::Float, bindings);
+            }
+            (PysType::Sequence(p), PysType::Dict(ak, _)) => Self::unify_type_vars(p, ak, bindings),
             (PysType::Set(p), PysType::Set(a)) => Self::unify_type_vars(p, a, bindings),
             (PysType::Dict(pk, pv), PysType::Dict(ak, av)) => {
                 Self::unify_type_vars(pk, ak, bindings);
@@ -294,6 +315,7 @@ impl PysType {
         match self {
             PysType::TypeVar(_) => true,
             PysType::List(t)
+            | PysType::Sequence(t)
             | PysType::Set(t)
             | PysType::VarTuple(t)
             | PysType::Awaitable(t)
@@ -358,6 +380,19 @@ impl PysType {
 
         match (self, expected) {
             (PysType::List(a), PysType::List(b)) => a.is_assignable_to(b),
+            (PysType::Sequence(a), PysType::Sequence(b))
+            | (PysType::List(a), PysType::Sequence(b))
+            | (PysType::Set(a), PysType::Sequence(b))
+            | (PysType::VarTuple(a), PysType::Sequence(b)) => a.is_assignable_to(b),
+            (PysType::Tuple(elems), PysType::Sequence(b)) => {
+                elems.iter().all(|e| e.is_assignable_to(b))
+            }
+            (PysType::Str, PysType::Sequence(b)) => PysType::Str.is_assignable_to(b),
+            (PysType::Bytes, PysType::Sequence(b)) | (PysType::I64Array, PysType::Sequence(b)) => {
+                PysType::Int.is_assignable_to(b)
+            }
+            (PysType::F64Array, PysType::Sequence(b)) => PysType::Float.is_assignable_to(b),
+            (PysType::Dict(k, _), PysType::Sequence(b)) => k.is_assignable_to(b),
             (PysType::Set(a), PysType::Set(b)) => a.is_assignable_to(b),
             (PysType::Dict(k1, v1), PysType::Dict(k2, v2)) => {
                 k1.is_assignable_to(k2) && v1.is_assignable_to(v2)
@@ -432,6 +467,7 @@ impl PysType {
             PysType::I64Array => "array".to_string(),
             PysType::F64Array => "array".to_string(),
             PysType::List(t) => format!("list[{}]", t.canonical_python_annotation()),
+            PysType::Sequence(t) => format!("Sequence[{}]", t.canonical_python_annotation()),
             PysType::Set(t) => format!("set[{}]", t.canonical_python_annotation()),
             PysType::Dict(k, v) => format!(
                 "dict[{}, {}]",
@@ -790,6 +826,8 @@ impl TypeEnv {
             ("BytesWarning", "Warning"),
             ("EncodingWarning", "Warning"),
             ("ResourceWarning", "Warning"),
+            ("TextIO", "IO"),
+            ("BinaryIO", "IO"),
         ] {
             class_parents.insert(child.to_string(), vec![parent.to_string()]);
         }
@@ -885,6 +923,48 @@ impl TypeEnv {
                 true
             }
             (PysType::List(a), PysType::List(b)) => self.is_assignable_inner(a, b, seen, depth + 1),
+            (PysType::Sequence(a), PysType::Sequence(b))
+            | (PysType::List(a), PysType::Sequence(b))
+            | (PysType::Set(a), PysType::Sequence(b))
+            | (PysType::VarTuple(a), PysType::Sequence(b)) => {
+                self.is_assignable_inner(a, b, seen, depth + 1)
+            }
+            (PysType::Tuple(elems), PysType::Sequence(b)) => elems
+                .iter()
+                .all(|e| self.is_assignable_inner(e, b, seen, depth + 1)),
+            (PysType::Str, PysType::Sequence(b)) => {
+                self.is_assignable_inner(&PysType::Str, b, seen, depth + 1)
+            }
+            (PysType::Bytes, PysType::Sequence(b)) | (PysType::I64Array, PysType::Sequence(b)) => {
+                self.is_assignable_inner(&PysType::Int, b, seen, depth + 1)
+            }
+            (PysType::F64Array, PysType::Sequence(b)) => {
+                self.is_assignable_inner(&PysType::Float, b, seen, depth + 1)
+            }
+            (PysType::Dict(k, _), PysType::Sequence(b)) => {
+                self.is_assignable_inner(k, b, seen, depth + 1)
+            }
+            (PysType::Class(cname), PysType::Sequence(b)) => {
+                if self.is_subclass(cname, "Sequence")
+                    || self.is_subclass(cname, "Iterable")
+                    || self.is_subclass(cname, "List")
+                    || self.is_subclass(cname, "list")
+                {
+                    return true;
+                }
+                if let Some(iter_sig) = self.lookup_class_method(cname, "__iter__") {
+                    let elem = match &iter_sig.return_type {
+                        PysType::Sequence(a)
+                        | PysType::List(a)
+                        | PysType::Set(a)
+                        | PysType::VarTuple(a) => (**a).clone(),
+                        PysType::Any | PysType::Unknown => PysType::Any,
+                        _ => return false,
+                    };
+                    return self.is_assignable_inner(&elem, b, seen, depth + 1);
+                }
+                false
+            }
             (PysType::Set(a), PysType::Set(b)) => self.is_assignable_inner(a, b, seen, depth + 1),
             (PysType::Dict(k1, v1), PysType::Dict(k2, v2)) => {
                 self.is_assignable_inner(k1, k2, seen, depth + 1)

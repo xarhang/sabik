@@ -31,6 +31,35 @@ fn resolve_builtin_type_name(name: &str, env: &TypeEnv) -> PysType {
     }
 }
 
+fn lookup_attr_key_type(key: &str, env: &TypeEnv) -> Option<PysType> {
+    if let Some(b) = env.lookup(key) {
+        return Some(b.ty.clone());
+    }
+    let (obj_name, attr_name) = key.split_once('.')?;
+    let obj_ty = env.lookup(obj_name)?.ty.clone();
+    match obj_ty {
+        PysType::Class(cname) => env.lookup_class_attr(&cname, attr_name).cloned(),
+        PysType::Object(shape) => shape.get_field(attr_name).map(|f| f.ty.clone()),
+        PysType::Protocol(proto) => proto.attrs.get(attr_name).cloned(),
+        _ => None,
+    }
+}
+
+fn target_key(e: &Expr) -> Option<String> {
+    match e {
+        Expr::Name(n) => Some(n.id.to_string()),
+        Expr::Named(nm) => match nm.target.as_ref() {
+            Expr::Name(n) => Some(n.id.to_string()),
+            _ => None,
+        },
+        Expr::Attribute(a) => match a.value.as_ref() {
+            Expr::Name(vn) => Some(format!("{}.{}", vn.id.as_str(), a.attr.as_str())),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Extract positive (`when_true`) and negative (`when_false`) narrowings from a condition expression.
 /// Supports:
 /// - `x is not None` / `x is None`
@@ -66,51 +95,15 @@ pub fn extract_narrowing(expr: &Expr, env: &TypeEnv) -> NarrowingFacts {
             out
         }
         Expr::Compare(c) if c.ops.len() == 1 && c.operands.len() == 2 => {
-            fn unwrap_name(e: &Expr) -> Option<&str> {
-                match e {
-                    Expr::Name(n) => Some(n.id.as_str()),
-                    Expr::Named(nm) => match nm.target.as_ref() {
-                        Expr::Name(n) => Some(n.id.as_str()),
-                        _ => None,
-                    },
-                    _ => None,
-                }
-            }
-            let attr_key = |e: &Expr| -> Option<String> {
-                match e {
-                    Expr::Name(n) => Some(n.id.to_string()),
-                    Expr::Named(nm) => match nm.target.as_ref() {
-                        Expr::Name(n) => Some(n.id.to_string()),
-                        _ => None,
-                    },
-                    Expr::Attribute(a) => match a.value.as_ref() {
-                        Expr::Name(vn) if vn.id.as_str() == "self" => {
-                            Some(format!("self.{}", a.attr.as_str()))
-                        }
-                        _ => None,
-                    },
-                    _ => None,
-                }
-            };
-            let _ = unwrap_name;
             let var_name_owned = match (&c.operands[0], &c.operands[1]) {
-                (lhs, Expr::NoneLiteral(_)) => attr_key(lhs),
-                (Expr::NoneLiteral(_), rhs) => attr_key(rhs),
+                (lhs, Expr::NoneLiteral(_)) => target_key(lhs),
+                (Expr::NoneLiteral(_), rhs) => target_key(rhs),
                 _ => None,
             };
             let Some(vname) = var_name_owned.as_deref() else {
                 return NarrowingFacts::default();
             };
-            let binding_ty = env.lookup(vname).map(|b| b.ty.clone()).or_else(|| {
-                let attr = vname.strip_prefix("self.")?;
-                let self_ty = env.lookup("self")?.ty.clone();
-                if let PysType::Class(cname) = self_ty {
-                    env.lookup_class_attr(&cname, attr).cloned()
-                } else {
-                    None
-                }
-            });
-            let Some(bty) = binding_ty else {
+            let Some(bty) = lookup_attr_key_type(vname, env) else {
                 return NarrowingFacts::default();
             };
             let stripped = bty.strip_none();
@@ -162,15 +155,11 @@ pub fn extract_narrowing(expr: &Expr, env: &TypeEnv) -> NarrowingFacts {
             if !is_isinstance || c.arguments.args.len() != 2 {
                 return NarrowingFacts::default();
             }
-            let target_expr = match &c.arguments.args[0] {
-                Expr::Named(nm) => nm.target.as_ref(),
-                other => other,
-            };
-            let Expr::Name(var_n) = target_expr else {
+            let Some(vname_owned) = target_key(&c.arguments.args[0]) else {
                 return NarrowingFacts::default();
             };
-            let vname = var_n.id.as_str();
-            let Some(binding) = env.lookup(vname) else {
+            let vname = vname_owned.as_str();
+            let Some(bty) = lookup_attr_key_type(vname, env) else {
                 return NarrowingFacts::default();
             };
             let target_ty = match &c.arguments.args[1] {
@@ -191,7 +180,7 @@ pub fn extract_narrowing(expr: &Expr, env: &TypeEnv) -> NarrowingFacts {
                 }
                 _ => return NarrowingFacts::default(),
             };
-            let mut rem = binding.ty.clone();
+            let mut rem = bty;
             match &target_ty {
                 PysType::Union(parts) => {
                     for p in parts {
@@ -209,23 +198,13 @@ pub fn extract_narrowing(expr: &Expr, env: &TypeEnv) -> NarrowingFacts {
         }
         Expr::Attribute(a) => {
             if let Expr::Name(vn) = a.value.as_ref() {
-                if vn.id.as_str() == "self" {
-                    let key = format!("self.{}", a.attr.as_str());
-                    let bty = env.lookup(&key).map(|b| b.ty.clone()).or_else(|| {
-                        let self_ty = env.lookup("self")?.ty.clone();
-                        if let PysType::Class(cname) = self_ty {
-                            env.lookup_class_attr(&cname, a.attr.as_str()).cloned()
-                        } else {
-                            None
-                        }
-                    });
-                    if let Some(ty) = bty {
-                        if ty.is_optional() {
-                            return NarrowingFacts {
-                                when_true: vec![(key, ty.strip_none())],
-                                when_false: vec![],
-                            };
-                        }
+                let key = format!("{}.{}", vn.id.as_str(), a.attr.as_str());
+                if let Some(ty) = lookup_attr_key_type(&key, env) {
+                    if ty.is_optional() {
+                        return NarrowingFacts {
+                            when_true: vec![(key, ty.strip_none())],
+                            when_false: vec![],
+                        };
                     }
                 }
             }

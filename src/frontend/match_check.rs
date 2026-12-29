@@ -30,7 +30,10 @@ pub fn collect_pattern_bindings(
         }
         Pattern::MatchSequence(ms) => {
             let elem_ty = match subject_ty {
-                PysType::List(t) | PysType::Set(t) | PysType::VarTuple(t) => (**t).clone(),
+                PysType::List(t)
+                | PysType::Sequence(t)
+                | PysType::Set(t)
+                | PysType::VarTuple(t) => (**t).clone(),
                 PysType::Tuple(ts) => PysType::union(ts.clone()),
                 PysType::I64Array => PysType::Int,
                 PysType::F64Array => PysType::Float,

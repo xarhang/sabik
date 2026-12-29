@@ -611,3 +611,220 @@ fn track_d_lsp_workspace_symbols_open_and_disk() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn round4_pep484_typing_refinements_and_soundness() {
+    let dir = temp_dir("round4_typing");
+
+    // 1. Positive test: covers all Round 4 PEP 484/561 typing features together
+    let pos_src = r#"from typing import Any, Callable, Iterable, List, Literal, Optional, Protocol, Sequence, Type, Union, overload
+
+# PEP 484 # type: ignore (bare and [code])
+a = missing_sym_bare  # type: ignore
+b = missing_sym_code  # type: ignore[name-defined]
+
+# General obj.attr narrowing
+class Col:
+    def __init__(self, width: Optional[int] = None) -> None:
+        self.width = width
+
+def col_plus_one(col: Col) -> int:
+    if col.width is not None:
+        return col.width + 1
+    return 0
+
+# Sequence / Iterable covariance without weakening mutable list[T]
+def take_seq(xs: Sequence[int]) -> int:
+    return len(xs)
+
+def take_iter(xs: Iterable[str]) -> int:
+    return len(list(xs))
+
+seq_ok1: int = take_seq((1, 2, 3))
+seq_ok2: int = take_iter("abc")
+abis: list[str] = list(("cp314", "abi3"))
+
+# Subscripted base classes
+class IntStack(List[int]):
+    pass
+
+def peek_stack(s: IntStack) -> int:
+    return s[0]
+
+# Class instance __call__ return type
+class Highlighter:
+    def __call__(self, s: str) -> str:
+        return s
+
+hl = Highlighter()
+hl_out: str = hl("hello")
+
+# lambda *args, **kwargs
+fn_var = lambda *args, **kwargs: (args, kwargs)
+
+# try/except variable hoisting
+def parse_style(raw: str) -> str:
+    try:
+        int(raw)
+    except ValueError:
+        style = "fallback"
+    else:
+        style = "ok"
+    return style
+
+# while True definite return without break
+def bsearch(n: int) -> int:
+    lo = 0
+    hi = n
+    while True:
+        mid = (lo + hi) // 2
+        if mid == 0:
+            return mid
+        hi = mid
+
+# __init__ self.<attr> satisfying a Protocol
+class Edge(Protocol):
+    size: Optional[int]
+    ratio: int
+
+class Layout:
+    def __init__(self, size: Optional[int] = None, ratio: int = 1) -> None:
+        self.size = size
+        self.ratio = ratio
+
+def resolve_edges(edges: Sequence[Edge]) -> int:
+    return len(edges)
+
+edge_ok: int = resolve_edges([Layout()])
+
+# Early-return narrowing + global reassignment
+_cached: Optional[int] = None
+
+def get_cached() -> int:
+    global _cached
+    if _cached is not None:
+        return _cached
+    _cached = 42
+    return _cached
+
+# Assignment narrowing (width = width or 80) + narrowed literal expected type
+def pick_width(width: Optional[int]) -> int:
+    width = width or 80
+    return width + 1
+
+def pick_mode(mode: Optional[Literal["ignore", "fold"]]) -> str:
+    if mode is None:
+        mode = "ignore"
+    return mode
+
+# Explicit self: Proto and cls: Type["Cls"] annotations
+class Renderable(Protocol):
+    def render(self) -> str: ...
+
+class BaseBox:
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def as_renderable(self: Renderable) -> Renderable:
+        return self
+
+    @classmethod
+    def make(cls: Type["BaseBox"], s: str) -> "BaseBox":
+        return cls(s)
+
+# @overload __getitem__ + union-splitting overload call
+class Lines:
+    @overload
+    def __getitem__(self, idx: int) -> str: ...
+    @overload
+    def __getitem__(self, idx: slice) -> list[str]: ...
+    def __getitem__(self, idx: Union[int, slice]) -> Union[str, list[str]]:
+        if isinstance(idx, int):
+            return ""
+        return []
+
+def first_line(ls: Lines) -> str:
+    return ls[0]
+
+@overload
+def open_mode(mode: Literal["r"]) -> str: ...
+@overload
+def open_mode(mode: Literal["rb"]) -> bytes: ...
+def open_mode(mode: Union[Literal["r"], Literal["rb"]]) -> Union[str, bytes]:
+    if mode == "r":
+        return ""
+    return b""
+
+def call_union_mode(m: Union[Literal["r"], Literal["rb"]]) -> Union[str, bytes]:
+    return open_mode(m)
+"#;
+    let pos_file = dir.join("round4_pos.py");
+    std::fs::write(&pos_file, pos_src).unwrap();
+    let res = compile_source(&pos_file, pos_src, true);
+    assert!(
+        res.diagnostics.is_empty(),
+        "expected zero strict errors in round4_pos.py, got:\n{:#?}",
+        res.diagnostics
+    );
+
+    // 2. Negative soundness tests: `# type: ignore` inside a string literal must NOT suppress,
+    //    and mutable `list[int]` must STILL reject `tuple[int, int]`.
+    let neg_ignore = "s: str = '# type: ignore'\nx: int = 'oops' + s\n";
+    let neg_ignore_file = dir.join("neg_ignore.py");
+    std::fs::write(&neg_ignore_file, neg_ignore).unwrap();
+    let r_ign = compile_source(&neg_ignore_file, neg_ignore, true);
+    assert!(
+        !r_ign.diagnostics.is_empty(),
+        "expected error when `# type: ignore` appears only inside a string literal"
+    );
+
+    let neg_list =
+        "def take_list(xs: list[int]) -> int:\n    return len(xs)\ny = take_list((1, 2))\n";
+    let neg_list_file = dir.join("neg_list.py");
+    std::fs::write(&neg_list_file, neg_list).unwrap();
+    let r_list = compile_source(&neg_list_file, neg_list, true);
+    assert!(
+        !r_list.diagnostics.is_empty(),
+        "expected mutable list[int] to reject tuple[int, int]"
+    );
+
+    let neg_narrow = "def bad_reassign() -> int:\n    x: Optional[int] = None\n    x = 5\n    x = 'bad'\n    return x\n";
+    let neg_narrow_file = dir.join("neg_narrow.py");
+    std::fs::write(&neg_narrow_file, neg_narrow).unwrap();
+    let r_nar = compile_source(&neg_narrow_file, neg_narrow, true);
+    assert!(
+        !r_nar.diagnostics.is_empty(),
+        "expected assignment narrowing to still reject incompatible reassignment"
+    );
+
+    // 3. Cyclic cross-module type alias resolution (pkg_a <-> pkg_b via package root)
+    let pkg = dir.join("cycpkg");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::write(pkg.join("__init__.py"), "").unwrap();
+    std::fs::write(
+        pkg.join("pad.py"),
+        "from typing import Tuple, Union\nPadDim = Union[int, Tuple[int, int]]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("tbl.py"),
+        "from .pad import PadDim\nclass Tbl:\n    def __init__(self, padding: PadDim = 0) -> None:\n        self.padding = padding\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("con.py"),
+        "from .tbl import Tbl\nclass Con:\n    def show(self, t: Tbl) -> int:\n        return 1\n",
+    )
+    .unwrap();
+    let use_src = "from cycpkg.con import Con\nfrom cycpkg.tbl import Tbl\nt = Tbl(padding=(0, 1))\nc = Con()\nn: int = c.show(t)\n";
+    let use_file = pkg.join("app.py");
+    std::fs::write(&use_file, use_src).unwrap();
+    let r_cyc = compile_source(&use_file, use_src, true);
+    assert!(
+        r_cyc.diagnostics.is_empty(),
+        "expected cyclic cross-module alias resolution to succeed, got:\n{:#?}",
+        r_cyc.diagnostics
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

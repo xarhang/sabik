@@ -7,8 +7,11 @@ use crate::project::cache_db::sha256_hex;
 use crate::project::config::resolve_site_packages;
 use ruff_python_ast::{Expr, Stmt};
 use ruff_text_size::Ranged;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+
+pub type RawImport = (String, u32, Vec<(String, String)>);
+type DepEdge = (PathBuf, Vec<(String, String)>);
 
 #[derive(Debug, Clone, Default)]
 pub struct ModuleExportStub {
@@ -26,14 +29,24 @@ pub struct ModuleExportStub {
     pub enums: BTreeMap<String, PysType>,
     pub function_effects: BTreeMap<String, BTreeSet<String>>,
     pub overloads: BTreeMap<String, Vec<FunctionSig>>,
+    pub class_method_overloads: BTreeMap<(String, String), Vec<FunctionSig>>,
+    pub raw_imports: Vec<RawImport>,
 }
 
-static STUB_CACHE: std::sync::OnceLock<
+static RAW_STUB_CACHE: std::sync::OnceLock<
     std::sync::Mutex<HashMap<(PathBuf, u128), ModuleExportStub>>,
 > = std::sync::OnceLock::new();
 
-fn stub_cache() -> &'static std::sync::Mutex<HashMap<(PathBuf, u128), ModuleExportStub>> {
-    STUB_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+static RESOLVED_STUB_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<HashMap<(PathBuf, u128), ModuleExportStub>>,
+> = std::sync::OnceLock::new();
+
+fn raw_stub_cache() -> &'static std::sync::Mutex<HashMap<(PathBuf, u128), ModuleExportStub>> {
+    RAW_STUB_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn resolved_stub_cache() -> &'static std::sync::Mutex<HashMap<(PathBuf, u128), ModuleExportStub>> {
+    RESOLVED_STUB_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
 }
 
 const MAX_SITE_STUB_BYTES: u64 = 512 * 1024;
@@ -91,7 +104,26 @@ impl StubLoader {
             return None;
         }
 
-        let local_roots = [self.current_dir.clone(), self.project_root.clone()];
+        let mut local_roots = vec![self.current_dir.clone(), self.project_root.clone()];
+        // Package-root discovery: walk up while parent dirs are Python packages (`__init__.{py,pys,pyi}`)
+        let mut pkg_dir = self.current_dir.clone();
+        while pkg_dir.join("__init__.py").is_file()
+            || pkg_dir.join("__init__.pys").is_file()
+            || pkg_dir.join("__init__.pyi").is_file()
+        {
+            if let Some(parent) = pkg_dir.parent() {
+                let pbuf = parent.to_path_buf();
+                if !local_roots.contains(&pbuf) {
+                    local_roots.push(pbuf.clone());
+                }
+                if pbuf == pkg_dir {
+                    break;
+                }
+                pkg_dir = pbuf;
+            } else {
+                break;
+            }
+        }
         for root in local_roots {
             for ext in ["pys", "pyi", "py"] {
                 let candidate = root.join(format!("{rel_path}.{ext}"));
@@ -218,52 +250,346 @@ impl StubLoader {
     }
 
     /// Parse exported signatures with support for relative imports (`level >= 1`).
+    /// Uses an O(V+E) single-file `RAW_STUB_CACHE` + bounded BFS + 2-pass alias resolver
+    /// so mutual import cycles never truncate and never re-parse exponentially.
     pub fn load_module_stub_with_level(
         &self,
         module_name: &str,
         level: u32,
     ) -> Option<ModuleExportStub> {
-        let mut visited = HashSet::new();
-        if let Some(stub) = self.load_module_stub_inner(module_name, level, &mut visited, 0) {
-            return Some(stub);
-        }
-        if level == 0 {
-            return crate::frontend::stdlib_stubs::builtin_stdlib_stub(module_name);
-        }
-        None
-    }
+        const MAX_BFS_DEPTH: usize = 6;
+        const MAX_BFS_MODULES: usize = 64;
 
-    fn load_module_stub_inner(
-        &self,
-        module_name: &str,
-        level: u32,
-        visited: &mut HashSet<PathBuf>,
-        depth: usize,
-    ) -> Option<ModuleExportStub> {
-        const MAX_STUB_IMPORT_DEPTH: usize = 6;
-        let path = self.find_module_file_with_level(module_name, level)?;
-        let is_site_pkg = self.site_packages.iter().any(|sp| path.starts_with(sp));
-        if let Ok(meta) = std::fs::metadata(&path) {
-            if is_site_pkg && meta.len() > MAX_SITE_STUB_BYTES {
-                return None;
+        let Some(root_path) = self.find_module_file_with_level(module_name, level) else {
+            return if level == 0 {
+                crate::frontend::stdlib_stubs::builtin_stdlib_stub(module_name)
+            } else {
+                None
+            };
+        };
+        let root_canon = std::fs::canonicalize(&root_path).unwrap_or_else(|_| root_path.clone());
+        let root_mtime = std::fs::metadata(&root_path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        if let Ok(guard) = resolved_stub_cache().lock() {
+            if let Some(cached) = guard.get(&(root_canon.clone(), root_mtime)) {
+                return Some(cached.clone());
             }
-            let mtime_ns = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            if let Ok(guard) = stub_cache().lock() {
-                if let Some(cached) = guard.get(&(canon, mtime_ns)) {
-                    return Some(cached.clone());
+        }
+
+        let mut raw_map: HashMap<PathBuf, ModuleExportStub> = HashMap::new();
+        let mut dep_edges: HashMap<PathBuf, Vec<DepEdge>> = HashMap::new();
+        let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::new();
+        let mut enqueued: HashSet<PathBuf> = HashSet::new();
+        enqueued.insert(root_canon.clone());
+        queue.push_back((root_canon.clone(), 0));
+
+        while let Some((cur_path, depth)) = queue.pop_front() {
+            let Some(raw) = self.parse_raw_stub(&cur_path) else {
+                continue;
+            };
+            if depth < MAX_BFS_DEPTH && raw_map.len() + 1 < MAX_BFS_MODULES {
+                let child_dir = cur_path
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| self.current_dir.clone());
+                let child_loader = StubLoader::new(child_dir, self.project_root.clone());
+                let mut edges = Vec::new();
+                for (dep_name, dep_level, names) in &raw.raw_imports {
+                    if let Some(dp) = child_loader.find_module_file_with_level(dep_name, *dep_level)
+                    {
+                        let dep_canon = std::fs::canonicalize(&dp).unwrap_or(dp);
+                        edges.push((dep_canon.clone(), names.clone()));
+                        if enqueued.len() < MAX_BFS_MODULES && enqueued.insert(dep_canon.clone()) {
+                            queue.push_back((dep_canon, depth + 1));
+                        }
+                    }
+                }
+                dep_edges.insert(cur_path.clone(), edges);
+            }
+            raw_map.insert(cur_path, raw);
+        }
+
+        if !raw_map.contains_key(&root_canon) {
+            return None;
+        }
+
+        // Pass 1: 2 iterations over BFS modules to resolve chained/cyclic type aliases
+        // (e.g. `console.py` -> `RenderableType`, `padding.py` -> `PaddingDimensions`).
+        let keys: Vec<PathBuf> = raw_map.keys().cloned().collect();
+        for _ in 0..2 {
+            let mut next_aliases: HashMap<PathBuf, BTreeMap<String, PysType>> = HashMap::new();
+            for p in &keys {
+                let Some(cur) = raw_map.get(p) else {
+                    continue;
+                };
+                let mut ifaces = BTreeMap::new();
+                let mut protos = BTreeMap::new();
+                let mut aliases = BTreeMap::new();
+                if let Some(edges) = dep_edges.get(p) {
+                    for (dp, names) in edges {
+                        if let Some(dep) = raw_map.get(dp) {
+                            for (orig, bind) in names {
+                                if let Some(sh) = dep.interfaces.get(orig) {
+                                    ifaces.insert(bind.clone(), sh.clone());
+                                }
+                                if let Some(pr) = dep.protocols.get(orig) {
+                                    protos.insert(bind.clone(), pr.clone());
+                                }
+                                if let Some(al) = dep.type_aliases.get(orig) {
+                                    aliases.insert(bind.clone(), al.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                for (k, v) in &cur.interfaces {
+                    ifaces.insert(k.clone(), v.clone());
+                }
+                for (k, v) in &cur.protocols {
+                    protos.insert(k.clone(), v.clone());
+                }
+                for (k, v) in &cur.type_aliases {
+                    aliases.insert(k.clone(), v.clone());
+                }
+                let mut resolved_cur = BTreeMap::new();
+                for (k, v) in &cur.type_aliases {
+                    let mut seen = HashSet::new();
+                    let rv = resolve_intra_stub_type(v, &ifaces, &protos, &aliases, &mut seen);
+                    resolved_cur.insert(k.clone(), rv);
+                }
+                next_aliases.insert(p.clone(), resolved_cur);
+            }
+            for (p, res) in next_aliases {
+                if let Some(cur) = raw_map.get_mut(&p) {
+                    cur.type_aliases = res;
                 }
             }
         }
-        if depth > MAX_STUB_IMPORT_DEPTH || !visited.insert(path.clone()) {
-            return None;
+
+        // Pass 2: Build final resolved stub for `root_canon`
+        let mut stub = raw_map.get(&root_canon)?.clone();
+        let mut imported_ifaces: BTreeMap<String, ObjectShape> = BTreeMap::new();
+        let mut imported_protos: BTreeMap<String, ProtocolShape> = BTreeMap::new();
+        let mut imported_aliases: BTreeMap<String, PysType> = BTreeMap::new();
+        let mut imported_classes: BTreeMap<String, BTreeMap<String, PysType>> = BTreeMap::new();
+        let mut imported_class_methods: BTreeMap<String, BTreeMap<String, FunctionSig>> =
+            BTreeMap::new();
+        let mut imported_class_parents: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut imported_class_method_overloads: BTreeMap<(String, String), Vec<FunctionSig>> =
+            BTreeMap::new();
+
+        if let Some(edges) = dep_edges.get(&root_canon) {
+            for (dp, names) in edges {
+                if let Some(dep_stub) = raw_map.get(dp) {
+                    for (orig, bind) in names {
+                        if let Some(sh) = dep_stub.interfaces.get(orig) {
+                            imported_ifaces.insert(bind.clone(), sh.clone());
+                        }
+                        if let Some(pr) = dep_stub.protocols.get(orig) {
+                            imported_protos.insert(bind.clone(), pr.clone());
+                        }
+                        if let Some(al) = dep_stub.type_aliases.get(orig) {
+                            imported_aliases.insert(bind.clone(), al.clone());
+                        }
+                        if let Some(ca) = dep_stub.classes.get(orig) {
+                            imported_classes.insert(orig.clone(), ca.clone());
+                            if let Some(cm) = dep_stub.class_methods.get(orig) {
+                                imported_class_methods.insert(orig.clone(), cm.clone());
+                            }
+                            if let Some(cp) = dep_stub.class_parents.get(orig) {
+                                imported_class_parents.insert(orig.clone(), cp.clone());
+                            }
+                            for ((cn, mn), ovs) in &dep_stub.class_method_overloads {
+                                if cn == orig {
+                                    imported_class_method_overloads
+                                        .insert((cn.clone(), mn.clone()), ovs.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
-        let raw = std::fs::read_to_string(&path).ok()?;
+
+        let mut ifaces = imported_ifaces;
+        for (k, v) in &stub.interfaces {
+            ifaces.insert(k.clone(), v.clone());
+        }
+        let mut protos = imported_protos;
+        for (k, v) in &stub.protocols {
+            protos.insert(k.clone(), v.clone());
+        }
+        let mut aliases = imported_aliases;
+        for (k, v) in &stub.type_aliases {
+            aliases.insert(k.clone(), v.clone());
+        }
+        for v in stub.type_aliases.values_mut() {
+            let mut seen = HashSet::new();
+            *v = resolve_intra_stub_type(v, &ifaces, &protos, &aliases, &mut seen);
+        }
+        for (k, v) in &stub.type_aliases {
+            aliases.insert(k.clone(), v.clone());
+        }
+        for f in stub.functions.values_mut() {
+            for p in &mut f.params {
+                let mut seen = HashSet::new();
+                p.ty = resolve_intra_stub_type(&p.ty, &ifaces, &protos, &aliases, &mut seen);
+            }
+            if let Some(vt) = f.vararg_ty.as_mut() {
+                let mut seen = HashSet::new();
+                *vt = resolve_intra_stub_type(vt, &ifaces, &protos, &aliases, &mut seen);
+            }
+            if let Some(kt) = f.kwarg_ty.as_mut() {
+                let mut seen = HashSet::new();
+                *kt = resolve_intra_stub_type(kt, &ifaces, &protos, &aliases, &mut seen);
+            }
+            let mut seen = HashSet::new();
+            f.return_type =
+                resolve_intra_stub_type(&f.return_type, &ifaces, &protos, &aliases, &mut seen);
+        }
+        for shape in stub.interfaces.values_mut() {
+            for fd in &mut shape.fields {
+                let mut seen = HashSet::new();
+                fd.ty = resolve_intra_stub_type(&fd.ty, &ifaces, &protos, &aliases, &mut seen);
+            }
+        }
+        for dc in stub.dataclasses.values_mut() {
+            for fd in &mut dc.fields {
+                let mut seen = HashSet::new();
+                fd.ty = resolve_intra_stub_type(&fd.ty, &ifaces, &protos, &aliases, &mut seen);
+            }
+        }
+        for attrs in stub.classes.values_mut() {
+            for ty in attrs.values_mut() {
+                let mut seen = HashSet::new();
+                *ty = resolve_intra_stub_type(ty, &ifaces, &protos, &aliases, &mut seen);
+            }
+        }
+        for ms in stub.class_methods.values_mut() {
+            for m in ms.values_mut() {
+                for p in &mut m.params {
+                    let mut seen = HashSet::new();
+                    p.ty = resolve_intra_stub_type(&p.ty, &ifaces, &protos, &aliases, &mut seen);
+                }
+                if let Some(vt) = m.vararg_ty.as_mut() {
+                    let mut seen = HashSet::new();
+                    *vt = resolve_intra_stub_type(vt, &ifaces, &protos, &aliases, &mut seen);
+                }
+                if let Some(kt) = m.kwarg_ty.as_mut() {
+                    let mut seen = HashSet::new();
+                    *kt = resolve_intra_stub_type(kt, &ifaces, &protos, &aliases, &mut seen);
+                }
+                let mut seen = HashSet::new();
+                m.return_type =
+                    resolve_intra_stub_type(&m.return_type, &ifaces, &protos, &aliases, &mut seen);
+            }
+        }
+        for v in stub.variables.values_mut() {
+            let mut seen = HashSet::new();
+            *v = resolve_intra_stub_type(v, &ifaces, &protos, &aliases, &mut seen);
+        }
+        for ovs in stub.overloads.values_mut() {
+            for f in ovs.iter_mut() {
+                for p in &mut f.params {
+                    let mut seen = HashSet::new();
+                    p.ty = resolve_intra_stub_type(&p.ty, &ifaces, &protos, &aliases, &mut seen);
+                }
+                let mut seen = HashSet::new();
+                f.return_type =
+                    resolve_intra_stub_type(&f.return_type, &ifaces, &protos, &aliases, &mut seen);
+            }
+        }
+        for ovs in stub.class_method_overloads.values_mut() {
+            for f in ovs.iter_mut() {
+                for p in &mut f.params {
+                    let mut seen = HashSet::new();
+                    p.ty = resolve_intra_stub_type(&p.ty, &ifaces, &protos, &aliases, &mut seen);
+                }
+                let mut seen = HashSet::new();
+                f.return_type =
+                    resolve_intra_stub_type(&f.return_type, &ifaces, &protos, &aliases, &mut seen);
+            }
+        }
+        // Selectively propagate imported class definitions referenced in exported signatures
+        // (e.g. `Console.render_str -> Text`) so downstream protocol/method checks stay accurate.
+        let mut referenced_classes = HashSet::new();
+        for f in stub.functions.values() {
+            collect_referenced_classes(&f.return_type, &mut referenced_classes);
+            for p in &f.params {
+                collect_referenced_classes(&p.ty, &mut referenced_classes);
+            }
+        }
+        for ms in stub.class_methods.values() {
+            for m in ms.values() {
+                collect_referenced_classes(&m.return_type, &mut referenced_classes);
+                for p in &m.params {
+                    collect_referenced_classes(&p.ty, &mut referenced_classes);
+                }
+            }
+        }
+        for cname in referenced_classes {
+            if !stub.classes.contains_key(&cname) {
+                if let Some(ca) = imported_classes.remove(&cname) {
+                    stub.classes.insert(cname.clone(), ca);
+                    if let Some(cm) = imported_class_methods.remove(&cname) {
+                        stub.class_methods.insert(cname.clone(), cm);
+                    }
+                    if let Some(cp) = imported_class_parents.remove(&cname) {
+                        stub.class_parents.insert(cname.clone(), cp);
+                    }
+                    for ((cn, mn), ovs) in &imported_class_method_overloads {
+                        if cn == &cname {
+                            stub.class_method_overloads
+                                .entry((cn.clone(), mn.clone()))
+                                .or_insert_with(|| ovs.clone());
+                        }
+                    }
+                }
+            }
+        }
+        for (an, al) in &aliases {
+            stub.type_aliases
+                .entry(an.clone())
+                .or_insert_with(|| al.clone());
+        }
+        for (pn, pr) in &protos {
+            stub.protocols
+                .entry(pn.clone())
+                .or_insert_with(|| pr.clone());
+        }
+
+        if let Ok(mut guard) = resolved_stub_cache().lock() {
+            guard.insert((root_canon, root_mtime), stub.clone());
+        }
+        Some(stub)
+    }
+
+    fn parse_raw_stub(&self, path: &Path) -> Option<ModuleExportStub> {
+        let is_site_pkg = self.site_packages.iter().any(|sp| path.starts_with(sp));
+        let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let mtime_ns = if let Ok(meta) = std::fs::metadata(path) {
+            if is_site_pkg && meta.len() > MAX_SITE_STUB_BYTES {
+                return None;
+            }
+            meta.modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        } else {
+            return None;
+        };
+        if let Ok(guard) = raw_stub_cache().lock() {
+            if let Some(cached) = guard.get(&(canon.clone(), mtime_ns)) {
+                return Some(cached.clone());
+            }
+        }
+
+        let raw = std::fs::read_to_string(path).ok()?;
         let is_pys = path
             .extension()
             .and_then(|e| e.to_str())
@@ -277,19 +603,9 @@ impl StubLoader {
         let parsed = parse_module_py314(&pre.lowered_source, &raw).ok()?;
 
         let mut stub = ModuleExportStub {
-            path,
+            path: canon.clone(),
             ..Default::default()
         };
-
-        let child_dir = stub
-            .path
-            .parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| self.current_dir.clone());
-        let child_loader = StubLoader::new(child_dir, self.project_root.clone());
-        let mut imported_ifaces: BTreeMap<String, ObjectShape> = BTreeMap::new();
-        let mut imported_protos: BTreeMap<String, ProtocolShape> = BTreeMap::new();
-        let mut imported_aliases: BTreeMap<String, PysType> = BTreeMap::new();
         let mut sig_buf = String::new();
         let mut flat_stmts: Vec<&Stmt> = Vec::new();
         fn collect_stub_stmts<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a Stmt>) {
@@ -325,30 +641,20 @@ impl StubLoader {
                         .map(|m| m.to_string())
                         .unwrap_or_default();
                     if !dep_name.is_empty() || imp.level > 0 {
-                        if let Some(dep_stub) = child_loader.load_module_stub_inner(
-                            &dep_name,
-                            imp.level,
-                            visited,
-                            depth + 1,
-                        ) {
-                            for alias in &imp.names {
+                        let names: Vec<(String, String)> = imp
+                            .names
+                            .iter()
+                            .map(|alias| {
                                 let orig = alias.name.to_string();
                                 let bind = alias
                                     .asname
                                     .as_ref()
                                     .map(|a| a.to_string())
                                     .unwrap_or_else(|| orig.clone());
-                                if let Some(sh) = dep_stub.interfaces.get(&orig) {
-                                    imported_ifaces.insert(bind.clone(), sh.clone());
-                                }
-                                if let Some(pr) = dep_stub.protocols.get(&orig) {
-                                    imported_protos.insert(bind.clone(), pr.clone());
-                                }
-                                if let Some(al) = dep_stub.type_aliases.get(&orig) {
-                                    imported_aliases.insert(bind.clone(), al.clone());
-                                }
-                            }
-                        }
+                                (orig, bind)
+                            })
+                            .collect();
+                        stub.raw_imports.push((dep_name, imp.level, names));
                     }
                 }
                 Stmt::TypeAlias(ta) => {
@@ -506,6 +812,21 @@ impl StubLoader {
                                 if sig.method_kind == MethodKind::Property {
                                     attrs.insert(m.name.to_string(), sig.return_type.clone());
                                 }
+                                if is_overload_decorator(&m.decorator_list) {
+                                    stub.class_method_overloads
+                                        .entry((cname_tmp.clone(), m.name.to_string()))
+                                        .or_default()
+                                        .push(sig.clone());
+                                }
+                                if m.name.as_str() == "__init__" {
+                                    let param_tys: HashMap<String, PysType> = sig
+                                        .params
+                                        .iter()
+                                        .filter(|p| p.name != "self")
+                                        .map(|p| (p.name.clone(), p.ty.clone()))
+                                        .collect();
+                                    extract_init_self_attrs_stub(&m.body, &param_tys, &mut attrs);
+                                }
                                 methods.insert(m.name.to_string(), sig);
                             }
                             _ => {}
@@ -549,10 +870,7 @@ impl StubLoader {
                         let parents: Vec<String> = c
                             .bases()
                             .iter()
-                            .filter_map(|b| match b {
-                                Expr::Name(n) => Some(n.id.to_string()),
-                                _ => None,
-                            })
+                            .filter_map(extract_base_class_name)
                             .collect();
                         if !parents.is_empty() {
                             stub.class_parents.insert(cname, parents);
@@ -618,110 +936,9 @@ impl StubLoader {
             }
         }
 
-        // Second pass: resolve intra-stub and imported references
-        // (`Class("Position")` -> `Object(Position)` / `Protocol(...)`)
-        let mut ifaces = imported_ifaces;
-        for (k, v) in &stub.interfaces {
-            ifaces.insert(k.clone(), v.clone());
-        }
-        let mut protos = imported_protos;
-        for (k, v) in &stub.protocols {
-            protos.insert(k.clone(), v.clone());
-        }
-        let mut aliases = imported_aliases;
-        for (k, v) in &stub.type_aliases {
-            aliases.insert(k.clone(), v.clone());
-        }
-        for v in stub.type_aliases.values_mut() {
-            let mut seen = HashSet::new();
-            *v = resolve_intra_stub_type(v, &ifaces, &protos, &aliases, &mut seen);
-        }
-        for (k, v) in &stub.type_aliases {
-            aliases.insert(k.clone(), v.clone());
-        }
-        for f in stub.functions.values_mut() {
-            for p in &mut f.params {
-                let mut seen = HashSet::new();
-                p.ty = resolve_intra_stub_type(&p.ty, &ifaces, &protos, &aliases, &mut seen);
-            }
-            if let Some(vt) = f.vararg_ty.as_mut() {
-                let mut seen = HashSet::new();
-                *vt = resolve_intra_stub_type(vt, &ifaces, &protos, &aliases, &mut seen);
-            }
-            if let Some(kt) = f.kwarg_ty.as_mut() {
-                let mut seen = HashSet::new();
-                *kt = resolve_intra_stub_type(kt, &ifaces, &protos, &aliases, &mut seen);
-            }
-            let mut seen = HashSet::new();
-            f.return_type =
-                resolve_intra_stub_type(&f.return_type, &ifaces, &protos, &aliases, &mut seen);
-        }
-        for shape in stub.interfaces.values_mut() {
-            for fd in &mut shape.fields {
-                let mut seen = HashSet::new();
-                fd.ty = resolve_intra_stub_type(&fd.ty, &ifaces, &protos, &aliases, &mut seen);
-            }
-        }
-        for dc in stub.dataclasses.values_mut() {
-            for fd in &mut dc.fields {
-                let mut seen = HashSet::new();
-                fd.ty = resolve_intra_stub_type(&fd.ty, &ifaces, &protos, &aliases, &mut seen);
-            }
-        }
-        for attrs in stub.classes.values_mut() {
-            for ty in attrs.values_mut() {
-                let mut seen = HashSet::new();
-                *ty = resolve_intra_stub_type(ty, &ifaces, &protos, &aliases, &mut seen);
-            }
-        }
-        for ms in stub.class_methods.values_mut() {
-            for m in ms.values_mut() {
-                for p in &mut m.params {
-                    let mut seen = HashSet::new();
-                    p.ty = resolve_intra_stub_type(&p.ty, &ifaces, &protos, &aliases, &mut seen);
-                }
-                if let Some(vt) = m.vararg_ty.as_mut() {
-                    let mut seen = HashSet::new();
-                    *vt = resolve_intra_stub_type(vt, &ifaces, &protos, &aliases, &mut seen);
-                }
-                if let Some(kt) = m.kwarg_ty.as_mut() {
-                    let mut seen = HashSet::new();
-                    *kt = resolve_intra_stub_type(kt, &ifaces, &protos, &aliases, &mut seen);
-                }
-                let mut seen = HashSet::new();
-                m.return_type =
-                    resolve_intra_stub_type(&m.return_type, &ifaces, &protos, &aliases, &mut seen);
-            }
-        }
-        for v in stub.variables.values_mut() {
-            let mut seen = HashSet::new();
-            *v = resolve_intra_stub_type(v, &ifaces, &protos, &aliases, &mut seen);
-        }
-        for ovs in stub.overloads.values_mut() {
-            for f in ovs.iter_mut() {
-                for p in &mut f.params {
-                    let mut seen = HashSet::new();
-                    p.ty = resolve_intra_stub_type(&p.ty, &ifaces, &protos, &aliases, &mut seen);
-                }
-                let mut seen = HashSet::new();
-                f.return_type =
-                    resolve_intra_stub_type(&f.return_type, &ifaces, &protos, &aliases, &mut seen);
-            }
-        }
-
-        visited.remove(&stub.path);
         stub.sig_sha256 = sha256_hex(sig_buf.as_bytes());
-        if let Ok(meta) = std::fs::metadata(&stub.path) {
-            let mtime_ns = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            let canon = std::fs::canonicalize(&stub.path).unwrap_or_else(|_| stub.path.clone());
-            if let Ok(mut guard) = stub_cache().lock() {
-                guard.insert((canon, mtime_ns), stub.clone());
-            }
+        if let Ok(mut guard) = raw_stub_cache().lock() {
+            guard.insert((canon, mtime_ns), stub.clone());
         }
         Some(stub)
     }
@@ -757,6 +974,9 @@ fn resolve_intra_stub_type(
             }
         }
         PysType::List(t) => PysType::List(Box::new(resolve_intra_stub_type(
+            t, ifaces, protos, aliases, seen,
+        ))),
+        PysType::Sequence(t) => PysType::Sequence(Box::new(resolve_intra_stub_type(
             t, ifaces, protos, aliases, seen,
         ))),
         PysType::Set(t) => PysType::Set(Box::new(resolve_intra_stub_type(
@@ -961,12 +1181,16 @@ fn quick_resolve_type_d(expr: &Expr, type_params: &[String], depth: usize) -> Py
                         type_params,
                         depth + 1,
                     ))),
-                    "list" | "List" | "Sequence" | "MutableSequence" | "Deque" | "deque"
-                    | "Collection" | "Reversible" => PysType::List(Box::new(quick_resolve_type_d(
-                        &s.slice,
-                        type_params,
-                        depth + 1,
-                    ))),
+                    "list" | "List" | "Deque" | "deque" => PysType::List(Box::new(
+                        quick_resolve_type_d(&s.slice, type_params, depth + 1),
+                    )),
+                    "Sequence" | "MutableSequence" | "Collection" | "Reversible" => {
+                        PysType::Sequence(Box::new(quick_resolve_type_d(
+                            &s.slice,
+                            type_params,
+                            depth + 1,
+                        )))
+                    }
                     "Iterable" | "Iterator" | "Generator" => {
                         let y = match s.slice.as_ref() {
                             Expr::Tuple(t) if !t.elts.is_empty() => {
@@ -974,7 +1198,7 @@ fn quick_resolve_type_d(expr: &Expr, type_params: &[String], depth: usize) -> Py
                             }
                             other => quick_resolve_type_d(other, type_params, depth + 1),
                         };
-                        PysType::List(Box::new(y))
+                        PysType::Sequence(Box::new(y))
                     }
                     "AsyncIterable" | "AsyncIterator" | "AsyncGenerator" => {
                         let y = match s.slice.as_ref() {
@@ -1094,6 +1318,100 @@ fn quick_resolve_type_d(expr: &Expr, type_params: &[String], depth: usize) -> Py
             }
         }
         _ => PysType::Any,
+    }
+}
+
+fn extract_base_class_name(base: &Expr) -> Option<String> {
+    let raw = match base {
+        Expr::Name(n) => n.id.as_str(),
+        Expr::Subscript(s) => match s.value.as_ref() {
+            Expr::Name(n) => n.id.as_str(),
+            Expr::Attribute(a) => a.attr.as_str(),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    if matches!(raw, "TypedDict" | "Protocol" | "Generic") {
+        None
+    } else {
+        Some(raw.to_string())
+    }
+}
+
+fn collect_referenced_classes(ty: &PysType, out: &mut HashSet<String>) {
+    match ty {
+        PysType::Class(c) => {
+            out.insert(c.clone());
+        }
+        PysType::List(t)
+        | PysType::Sequence(t)
+        | PysType::Set(t)
+        | PysType::VarTuple(t)
+        | PysType::Awaitable(t)
+        | PysType::AsyncIterable(t) => collect_referenced_classes(t, out),
+        PysType::Dict(k, v) => {
+            collect_referenced_classes(k, out);
+            collect_referenced_classes(v, out);
+        }
+        PysType::Tuple(ts) | PysType::Union(ts) => {
+            for t in ts {
+                collect_referenced_classes(t, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_init_self_attrs_stub(
+    stmts: &[Stmt],
+    param_tys: &HashMap<String, PysType>,
+    attrs: &mut BTreeMap<String, PysType>,
+) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::AnnAssign(aa) => {
+                if let Expr::Attribute(a) = aa.target.as_ref() {
+                    if matches!(a.value.as_ref(), Expr::Name(n) if n.id.as_str() == "self") {
+                        attrs
+                            .entry(a.attr.to_string())
+                            .or_insert_with(|| quick_resolve_type(&aa.annotation, &[]));
+                    }
+                }
+            }
+            Stmt::Assign(asgn) => {
+                let rhs_ty = match asgn.value.as_ref() {
+                    Expr::Name(vn) => param_tys.get(vn.id.as_str()).cloned(),
+                    Expr::BooleanLiteral(_) => Some(PysType::Bool),
+                    Expr::StringLiteral(_) => Some(PysType::Str),
+                    Expr::NoneLiteral(_) => Some(PysType::Any),
+                    Expr::NumberLiteral(nl) => match &nl.value {
+                        ruff_python_ast::Number::Int(_) => Some(PysType::Int),
+                        ruff_python_ast::Number::Float(_) => Some(PysType::Float),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(ty) = rhs_ty {
+                    for t in &asgn.targets {
+                        if let Expr::Attribute(a) = t {
+                            if matches!(a.value.as_ref(), Expr::Name(n) if n.id.as_str() == "self")
+                            {
+                                attrs
+                                    .entry(a.attr.to_string())
+                                    .or_insert_with(|| ty.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            Stmt::If(if_s) => {
+                extract_init_self_attrs_stub(&if_s.body, param_tys, attrs);
+                for c in &if_s.elif_else_clauses {
+                    extract_init_self_attrs_stub(&c.body, param_tys, attrs);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
