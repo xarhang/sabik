@@ -203,7 +203,25 @@ impl PysType {
     }
 
     pub fn is_numeric(&self) -> bool {
-        matches!(self, PysType::Int | PysType::Float | PysType::Bool)
+        match self {
+            PysType::Int | PysType::Float | PysType::Bool => true,
+            PysType::Literal(vals) => {
+                !vals.is_empty()
+                    && vals
+                        .iter()
+                        .all(|v| matches!(v, LiteralValue::Int(_) | LiteralValue::Bool(_)))
+            }
+            PysType::Union(items) => !items.is_empty() && items.iter().all(|t| t.is_numeric()),
+            _ => false,
+        }
+    }
+
+    pub fn contains_float(&self) -> bool {
+        match self {
+            PysType::Float => true,
+            PysType::Union(items) => items.iter().any(|t| t.contains_float()),
+            _ => false,
+        }
     }
 
     pub fn is_native_scalar(&self) -> bool {
@@ -693,6 +711,39 @@ impl TypeEnv {
             "BytesWarning",
             "EncodingWarning",
             "ResourceWarning",
+            "EOFError",
+            "UnicodeTranslateError",
+            "BlockingIOError",
+            "ChildProcessError",
+            "BrokenPipeError",
+            "ConnectionError",
+            "ConnectionAbortedError",
+            "ConnectionRefusedError",
+            "ConnectionResetError",
+            "ProcessLookupError",
+            "FileExistsError",
+            "IsADirectoryError",
+            "NotADirectoryError",
+            "PermissionError",
+            "TimeoutError",
+            "InterruptedError",
+            "FloatingPointError",
+            "IndentationError",
+            "TabError",
+            "UnboundLocalError",
+            "ModuleNotFoundError",
+            "RecursionError",
+            "NotImplementedError",
+            "ReferenceError",
+            "BufferError",
+            "EnvironmentError",
+            "WindowsError",
+            "__doc__",
+            "__package__",
+            "__spec__",
+            "__loader__",
+            "__builtins__",
+            "__annotations__",
             "Any",
             "Optional",
             "Union",
@@ -783,6 +834,31 @@ impl TypeEnv {
             );
         }
 
+        root.insert(
+            "__debug__".to_string(),
+            VarBinding {
+                ty: PysType::Bool,
+                is_explicit_annotation: true,
+                is_final: true,
+            },
+        );
+        root.insert(
+            "__package__".to_string(),
+            VarBinding {
+                ty: PysType::optional(PysType::Str),
+                is_explicit_annotation: true,
+                is_final: false,
+            },
+        );
+        root.insert(
+            "__doc__".to_string(),
+            VarBinding {
+                ty: PysType::optional(PysType::Str),
+                is_explicit_annotation: true,
+                is_final: false,
+            },
+        );
+
         let mut class_parents: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for (child, parent) in [
             ("Exception", "BaseException"),
@@ -833,6 +909,31 @@ impl TypeEnv {
             ("ResourceWarning", "Warning"),
             ("TextIO", "IO"),
             ("BinaryIO", "IO"),
+            ("EOFError", "Exception"),
+            ("FloatingPointError", "ArithmeticError"),
+            ("UnboundLocalError", "NameError"),
+            ("IndentationError", "SyntaxError"),
+            ("TabError", "IndentationError"),
+            ("ModuleNotFoundError", "ImportError"),
+            ("RecursionError", "RuntimeError"),
+            ("NotImplementedError", "RuntimeError"),
+            ("ReferenceError", "Exception"),
+            ("BufferError", "Exception"),
+            ("ConnectionError", "OSError"),
+            ("ConnectionAbortedError", "ConnectionError"),
+            ("ConnectionRefusedError", "ConnectionError"),
+            ("ConnectionResetError", "ConnectionError"),
+            ("BrokenPipeError", "ConnectionError"),
+            ("BlockingIOError", "OSError"),
+            ("ChildProcessError", "OSError"),
+            ("FileExistsError", "OSError"),
+            ("IsADirectoryError", "OSError"),
+            ("NotADirectoryError", "OSError"),
+            ("PermissionError", "OSError"),
+            ("ProcessLookupError", "OSError"),
+            ("TimeoutError", "OSError"),
+            ("InterruptedError", "OSError"),
+            ("UnicodeTranslateError", "UnicodeError"),
         ] {
             class_parents.insert(child.to_string(), vec![parent.to_string()]);
         }
@@ -995,6 +1096,30 @@ impl TypeEnv {
             (PysType::Dict(k1, v1), PysType::Dict(k2, v2)) => {
                 self.is_assignable_inner(k1, k2, seen, depth + 1)
                     && self.is_assignable_inner(v1, v2, seen, depth + 1)
+            }
+            (PysType::Object(src), PysType::Dict(k, v)) => {
+                self.is_assignable_inner(&PysType::Str, k, seen, depth + 1)
+                    && src
+                        .fields
+                        .iter()
+                        .all(|f| self.is_assignable_inner(&f.ty, v, seen, depth + 1))
+            }
+            (PysType::Object(src), PysType::Object(exp)) => {
+                for f in &exp.fields {
+                    match src.get_field(&f.name) {
+                        Some(sf) => {
+                            if !self.is_assignable_inner(&sf.ty, &f.ty, seen, depth + 1) {
+                                return false;
+                            }
+                        }
+                        None => {
+                            if !f.has_default && !f.ty.is_optional() {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                true
             }
             (PysType::Tuple(a), PysType::Tuple(b)) => {
                 a.len() == b.len()

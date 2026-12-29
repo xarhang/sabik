@@ -333,6 +333,24 @@ impl StubLoader {
                     for (dp, names) in edges {
                         if let Some(dep) = raw_map.get(dp) {
                             for (orig, bind) in names {
+                                if orig == "*" {
+                                    for (k, sh) in &dep.interfaces {
+                                        if !k.starts_with('_') {
+                                            ifaces.insert(k.clone(), sh.clone());
+                                        }
+                                    }
+                                    for (k, pr) in &dep.protocols {
+                                        if !k.starts_with('_') {
+                                            protos.insert(k.clone(), pr.clone());
+                                        }
+                                    }
+                                    for (k, al) in &dep.type_aliases {
+                                        if !k.starts_with('_') {
+                                            aliases.insert(k.clone(), al.clone());
+                                        }
+                                    }
+                                    continue;
+                                }
                                 if let Some(sh) = dep.interfaces.get(orig) {
                                     ifaces.insert(bind.clone(), sh.clone());
                                 }
@@ -341,6 +359,13 @@ impl StubLoader {
                                 }
                                 if let Some(al) = dep.type_aliases.get(orig) {
                                     aliases.insert(bind.clone(), al.clone());
+                                }
+                                if orig != bind
+                                    && (dep.classes.contains_key(orig)
+                                        || dep.dataclasses.contains_key(orig)
+                                        || dep.enums.contains_key(orig))
+                                {
+                                    aliases.insert(bind.clone(), PysType::Class(orig.clone()));
                                 }
                             }
                         }
@@ -387,6 +412,35 @@ impl StubLoader {
             for (dp, names) in edges {
                 if let Some(dep_stub) = raw_map.get(dp) {
                     for (orig, bind) in names {
+                        if orig == "*" {
+                            for (k, sh) in &dep_stub.interfaces {
+                                if !k.starts_with('_') {
+                                    imported_ifaces.insert(k.clone(), sh.clone());
+                                }
+                            }
+                            for (k, pr) in &dep_stub.protocols {
+                                if !k.starts_with('_') {
+                                    imported_protos.insert(k.clone(), pr.clone());
+                                }
+                            }
+                            for (k, al) in &dep_stub.type_aliases {
+                                if !k.starts_with('_') {
+                                    imported_aliases.insert(k.clone(), al.clone());
+                                }
+                            }
+                            for (k, ca) in &dep_stub.classes {
+                                if !k.starts_with('_') {
+                                    imported_classes.insert(k.clone(), ca.clone());
+                                    if let Some(cm) = dep_stub.class_methods.get(k) {
+                                        imported_class_methods.insert(k.clone(), cm.clone());
+                                    }
+                                    if let Some(cp) = dep_stub.class_parents.get(k) {
+                                        imported_class_parents.insert(k.clone(), cp.clone());
+                                    }
+                                }
+                            }
+                            continue;
+                        }
                         if let Some(sh) = dep_stub.interfaces.get(orig) {
                             imported_ifaces.insert(bind.clone(), sh.clone());
                         }
@@ -395,6 +449,13 @@ impl StubLoader {
                         }
                         if let Some(al) = dep_stub.type_aliases.get(orig) {
                             imported_aliases.insert(bind.clone(), al.clone());
+                        }
+                        if orig != bind
+                            && (dep_stub.classes.contains_key(orig)
+                                || dep_stub.dataclasses.contains_key(orig)
+                                || dep_stub.enums.contains_key(orig))
+                        {
+                            imported_aliases.insert(bind.clone(), PysType::Class(orig.clone()));
                         }
                         if let Some(ca) = dep_stub.classes.get(orig) {
                             imported_classes.insert(orig.clone(), ca.clone());
@@ -677,17 +738,22 @@ impl StubLoader {
                     if a.targets.len() == 1 {
                         if let Expr::Name(n) = &a.targets[0] {
                             if let Expr::Call(call) = a.value.as_ref() {
-                                if matches!(call.func.as_ref(), Expr::Name(fn_n) if fn_n.id.as_str() == "NewType")
-                                    && call.arguments.args.len() == 2
+                                let helper_name = match call.func.as_ref() {
+                                    Expr::Name(fn_n) => Some(fn_n.id.as_str()),
+                                    Expr::Attribute(at) => Some(at.attr.as_str()),
+                                    _ => None,
+                                };
+                                if helper_name == Some("NewType") && call.arguments.args.len() == 2
                                 {
                                     let base = quick_resolve_type(&call.arguments.args[1], &[]);
                                     let nt = PysType::NewType(n.id.to_string(), Box::new(base));
                                     sig_buf.push_str(&format!("newtype {}={};", n.id, nt));
                                     stub.type_aliases.insert(n.id.to_string(), nt);
-                                } else if matches!(call.func.as_ref(), Expr::Name(fn_n) if matches!(fn_n.id.as_str(), "ParamSpec" | "TypeVar" | "TypeVarTuple"))
-                                {
-                                    let tv = if matches!(call.func.as_ref(), Expr::Name(fn_n) if fn_n.id.as_str() == "ParamSpec")
-                                    {
+                                } else if matches!(
+                                    helper_name,
+                                    Some("ParamSpec" | "TypeVar" | "TypeVarTuple")
+                                ) {
+                                    let tv = if helper_name == Some("ParamSpec") {
                                         PysType::ParamSpec(n.id.to_string())
                                     } else {
                                         PysType::TypeVar(n.id.to_string())
@@ -869,13 +935,35 @@ impl StubLoader {
                         }
                         stub.classes.insert(cname.clone(), attrs);
                         stub.class_methods.insert(cname.clone(), methods);
-                        let parents: Vec<String> = c
+                        let mut parents: Vec<String> = c
                             .bases()
                             .iter()
                             .filter_map(extract_base_class_name)
                             .collect();
+                        if c.type_params.is_some() && !parents.iter().any(|p| p == "Generic") {
+                            parents.push("Generic".to_string());
+                        }
                         if !parents.is_empty() {
                             stub.class_parents.insert(cname, parents);
+                        }
+                    }
+                }
+                Stmt::Expr(e) => {
+                    // PEP 3119: `BaseABC.register(SubClass)`
+                    if let Expr::Call(call) = e.value.as_ref() {
+                        if call.arguments.args.len() == 1 {
+                            if let (Expr::Attribute(a), Expr::Name(sub)) =
+                                (call.func.as_ref(), &call.arguments.args[0])
+                            {
+                                if a.attr.as_str() == "register" {
+                                    if let Expr::Name(base) = a.value.as_ref() {
+                                        stub.class_parents
+                                            .entry(sub.id.to_string())
+                                            .or_default()
+                                            .push(base.id.to_string());
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1153,6 +1241,21 @@ fn quick_resolve_type_d(expr: &Expr, type_params: &[String], depth: usize) -> Py
                 "f64_array" => PysType::F64Array,
                 "Any" => PysType::Any,
                 "Self" => PysType::SelfType,
+                "list" | "List" => PysType::List(Box::new(PysType::Any)),
+                "set" | "Set" | "frozenset" | "FrozenSet" | "AbstractSet" | "MutableSet" => {
+                    PysType::Set(Box::new(PysType::Any))
+                }
+                "dict" | "Dict" | "Mapping" | "MutableMapping" => {
+                    PysType::Dict(Box::new(PysType::Any), Box::new(PysType::Any))
+                }
+                "tuple" | "Tuple" => PysType::VarTuple(Box::new(PysType::Any)),
+                "Sequence" | "MutableSequence" | "Iterable" | "Iterator" | "Collection"
+                | "Reversible" | "Generator" => PysType::Sequence(Box::new(PysType::Any)),
+                "Callable" => PysType::Callable {
+                    params: vec![],
+                    ret: Box::new(PysType::Any),
+                    min_params: None,
+                },
                 other => PysType::Class(other.to_string()),
             }
         }
@@ -1333,7 +1436,7 @@ fn extract_base_class_name(base: &Expr) -> Option<String> {
         },
         _ => return None,
     };
-    if matches!(raw, "TypedDict" | "Protocol" | "Generic") {
+    if matches!(raw, "TypedDict" | "Protocol") {
         None
     } else {
         Some(raw.to_string())

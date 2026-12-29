@@ -955,3 +955,171 @@ def f(v: object) -> tuple[Literal["a", "b", "rc"], int] | None:
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn round6_big_package_typing_improvements_and_soundness() {
+    let dir = temp_dir("round6_big_pkgs");
+
+    // Helper module for `from helpers import Option as CoreOption` and `from helpers import *`
+    std::fs::write(
+        dir.join("helpers.py"),
+        r#"class Option:
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+class PublicWidget:
+    pass
+
+def public_fn(x: int) -> int:
+    return x + 1
+"#,
+    )
+    .unwrap();
+
+    // 1. Positive test covering all Round 6 PEP-standard improvements
+    let pos_src = r#"import typing as t
+from enum import IntEnum
+from typing import Callable, Generic, Optional, Union
+from helpers import Option as CoreOption
+from helpers import *
+
+# Bare builtin generics
+def take_dict(d: dict) -> int:
+    return len(d)
+
+def take_tup(x: tuple) -> int:
+    return len(x)
+
+def make_pair() -> tuple[tuple, bytes]:
+    return ((1, 2), b"ok")
+
+# Union numeric arithmetic + bytes % formatting + IntEnum bitwise ops
+def div_num(a: int, b: Union[float, int]) -> float:
+    return a / b
+
+def fmt_bytes(n: int) -> bytes:
+    return b"val=%d" % (n,)
+
+class Flags(IntEnum):
+    A = 1
+    B = 2
+
+def combine_flags(x: Flags, y: Flags) -> int:
+    return x | y
+
+# Generic[T] runtime subscripting
+T = t.TypeVar("T")
+
+class Ruler(Generic[T]):
+    pass
+
+def make_ruler() -> Ruler:
+    return Ruler[int]()
+
+# Cross-module import alias + star import
+def use_alias(o: CoreOption) -> str:
+    return o.name
+
+w: PublicWidget = PublicWidget()
+v: int = public_fn(1)
+
+# Dict literal -> dict[str, BaseClass]
+class BaseCurve:
+    pass
+
+class CurveA(BaseCurve):
+    pass
+
+class CurveB(BaseCurve):
+    pass
+
+CURVES: dict[str, BaseCurve] = {"a": CurveA(), "b": CurveB()}
+
+# Unannotated x = None placeholder widening
+def build_frame(flag: bool) -> Optional[CoreOption]:
+    frame = None
+    if flag:
+        frame = CoreOption("ok")
+    return frame
+
+# Builtins & exceptions
+def check_builtins() -> bool:
+    try:
+        if __debug__ and __package__ is not None:
+            return True
+    except (EOFError, ModuleNotFoundError, RecursionError):
+        return False
+    return False
+
+# PEP 3119 ABC.register(Sub)
+class PaddingCtx:
+    pass
+
+class PKCS7Ctx:
+    pass
+
+PaddingCtx.register(PKCS7Ctx)
+
+def get_ctx() -> PaddingCtx:
+    return PKCS7Ctx()
+
+# Calling a @property that returns a Callable
+class Opts:
+    @property
+    def highlight(self) -> Optional[Callable[[str, str, str], str]]:
+        return None
+
+def use_highlight(opts: Opts) -> str:
+    if opts.highlight:
+        return opts.highlight("code", "py", "")
+    return ""
+"#;
+    let pos_file = dir.join("round6_pos.py");
+    std::fs::write(&pos_file, pos_src).unwrap();
+    let r_pos = compile_source(&pos_file, pos_src, true);
+    assert!(
+        r_pos.diagnostics.is_empty(),
+        "expected zero strict errors in round6_pos.py, got:\n{:#?}",
+        r_pos.diagnostics
+    );
+
+    // 2. Negative soundness tests
+    let neg_cases = [
+        (
+            "bare_dict_rejects_int.py",
+            "def f(d: dict) -> int:\n    return len(d)\nx = f(42)\n",
+        ),
+        (
+            "union_int_str_add.py",
+            "from typing import Union\ndef f(a: int, b: Union[int, str]) -> int:\n    return a + b\n",
+        ),
+        (
+            "plain_class_not_subscriptable.py",
+            "class Plain:\n    pass\nx = Plain[int]()\n",
+        ),
+        (
+            "dict_wrong_subclass.py",
+            "class Base:\n    pass\nclass Other:\n    pass\nD: dict[str, Base] = {'bad': Other()}\n",
+        ),
+        (
+            "explicit_none_not_widened.py",
+            "def f() -> int:\n    x: None = None\n    x = 5\n    return 0\n",
+        ),
+        (
+            "none_widened_rejects_wrong_type.py",
+            "class Foo:\n    pass\ndef f() -> None:\n    x = None\n    x = Foo()\n    x = 'bad'\n",
+        ),
+    ];
+
+    for (fname, src) in neg_cases {
+        let p = dir.join(fname);
+        std::fs::write(&p, src).unwrap();
+        let r = compile_source(&p, src, true);
+        assert!(
+            !r.diagnostics.is_empty(),
+            "expected strict error for negative soundness case {fname}, got none"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
