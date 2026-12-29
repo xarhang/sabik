@@ -1520,3 +1520,315 @@ fn layer5_mcp_jsonrpc_and_fix_patch_fuzz() {
         assert!(out.len() <= src.len() + 256);
     }
 }
+
+#[test]
+fn layer3_differential_tracks1to4_classes_toploop_dict_str_capi_fuzz() {
+    let dir = temp_dir("tracks1to5_diff_fuzz");
+    let mut rng = Rng::seeded(0x71A2_C501);
+    let scale = fuzz_scale();
+
+    let run_pair = |path: &Path, src: &str, opt_deps: bool, extra_pp: Option<&Path>| {
+        std::fs::write(path, src).expect("write fuzz script");
+        let mut py_cmd = Command::new(python_bin());
+        py_cmd.arg(path);
+        if let Some(pp) = extra_pp {
+            let existing = std::env::var("PYTHONPATH").unwrap_or_default();
+            if existing.is_empty() {
+                py_cmd.env("PYTHONPATH", pp);
+            } else {
+                py_cmd.env("PYTHONPATH", format!("{}:{existing}", pp.display()));
+            }
+        }
+        let py_out = py_cmd.output().expect("run python3");
+        let py_rc = py_out.status.code().unwrap_or(1);
+        let py_stdout = String::from_utf8_lossy(&py_out.stdout).to_string();
+
+        let sb_out =
+            sabik::runtime::executor::execute_file_with_options(path, &[], false, opt_deps)
+                .expect("run sabik");
+        assert_eq!(
+            sb_out.exit_code,
+            py_rc,
+            "exit mismatch on {}:\nsrc:\n{src}\npython3 stderr:\n{}\nsabik stderr:\n{}",
+            path.display(),
+            String::from_utf8_lossy(&py_out.stderr),
+            sb_out.stderr
+        );
+        assert_eq!(
+            sb_out.stdout.trim(),
+            py_stdout.trim(),
+            "stdout mismatch on {}:\nsrc:\n{src}\npython3: {py_stdout:?}\nsabik: {:?}",
+            path.display(),
+            sb_out.stdout
+        );
+    };
+
+    // 1. Track 1: PyMemberDef NativeClass + NativeClassPtr external loops/fns + adversarial ABI safety
+    for idx in 0..(6 * scale) {
+        let init_x = (rng.gen_range(50) as f64) - 25.0;
+        let init_v = ((rng.gen_range(10) as f64) + 1.0) * 0.25;
+        let n_step = rng.gen_range(200) + 1;
+        let n_ext = 1100 + rng.gen_range(800);
+        let dt = *rng.pick(&["0.1", "0.25", "0.5", "-0.125"]);
+        let flag = if rng.bool() { "True" } else { "False" };
+        let src = format!(
+            r#"class Particle:
+    x: float
+    vx: float
+    n: int
+    active: bool
+
+    def __init__(self, x: float, vx: float, n: int, active: bool = {flag}) -> None:
+        self.x = x
+        self.vx = vx
+        self.n = n
+        self.active = active
+
+    def step(self, count: int, dt: float) -> float:
+        for _ in range(count):
+            self.x += self.vx * dt
+            self.n += 1
+        return self.x
+
+def ext_read(p: Particle, count: int) -> float:
+    acc: float = 0.0
+    for _ in range(count):
+        acc += p.x
+    return acc
+
+def ext_mut(p: Particle, count: int, dt: float) -> None:
+    for _ in range(count):
+        p.x += p.vx * dt
+
+p = Particle({init_x:?}, {init_v:?}, {idx}, {flag})
+r1 = p.step({n_step}, {dt})
+r2 = ext_read(p, {n_ext})
+ext_mut(p, {n_step}, {dt})
+
+top_acc = 0.0
+for _ in range({n_ext}):
+    top_acc += p.x
+
+for _ in range({n_ext}):
+    p.x += p.vx * 0.0625
+
+class FakeP:
+    def __init__(self, x: float, vx: float) -> None:
+        self.x = x
+        self.vx = vx
+
+class SubP(Particle):
+    __slots__ = ()
+    @property
+    def x(self) -> float:
+        return 123.5
+    @x.setter
+    def x(self, v: float) -> None:
+        pass
+
+r_fake = ext_read(FakeP(2.5, 1.0), 10)  # type: ignore
+r_sub = ext_read(SubP(1.0, 2.0, 0), 7)
+none_ok = False
+try:
+    ext_read(None, 2)  # type: ignore
+except AttributeError:
+    none_ok = True
+print(round(r1, 4), round(r2, 4), round(top_acc, 4), round(p.x, 4), p.n, p.active, round(r_fake, 2), round(r_sub, 2), none_ok)
+"#
+        );
+        run_pair(&dir.join(format!("t1_{idx}.py")), &src, false, None);
+    }
+
+    // 2. Track 2: TopLoop auto-outlining across boundary bounds, steps, and __main__
+    for idx in 0..(6 * scale) {
+        let bound = *rng.pick(&[0usize, 1, 1024, 1500, 2400, 3100]);
+        let step = *rng.pick(&[1i64, 2, 3, -1, -2]);
+        let start = if step > 0 {
+            rng.gen_range(5) as i64
+        } else {
+            bound as i64
+        };
+        let stop = if step > 0 { bound as i64 } else { 0 };
+        let mod_v = (rng.gen_range(80) + 7) as i64;
+        let src = format!(
+            r#"total = 0
+even_cnt = 0
+for i in range({start}, {stop}, {step}):
+    if i % 2 == 0:
+        even_cnt += 1
+    total += (i * i) % {mod_v}
+
+main_acc = 0
+if __name__ == "__main__":
+    for j in range({bound}):
+        main_acc += (j * 5) % {mod_v}
+
+print(total, even_cnt, main_acc)
+"#
+        );
+        run_pair(&dir.join(format!("t2_{idx}.py")), &src, false, None);
+    }
+
+    // 3. Track 3: Native str (ASCII + non-ASCII Lao) & dict[int, int] / dict[str, int]
+    for idx in 0..(6 * scale) {
+        let n = 10 + rng.gen_range(120);
+        let mod_k = 2 + rng.gen_range(9);
+        let hay = *rng.pick(&[
+            "ab__hi__hi__yz",
+            "ab_sabik_yz",
+            "prefix_ສະບາຍດີ_suffix",
+            "alpha_beta_beta_gamma",
+        ]);
+        let needle = *rng.pick(&["hi", "sabik", "beta", "ສະ", "zzz"]);
+        let src = format!(
+            r#"def build_tag(prefix: str, n: int) -> str:
+    s: str = ""
+    for i in range(n):
+        if i > 0:
+            s += ":"
+        s += prefix + str(i)
+    return s
+
+def scan_str(h: str, nd: str) -> int:
+    c: int = h.count(nd)
+    p: int = h.find(nd)
+    if h.startswith("ab") and h.endswith("yz"):
+        return c * 10 + p
+    return c + p + len(h)
+
+def count_ints(n: int) -> dict[int, int]:
+    d: dict[int, int] = {{}}
+    for i in range(n):
+        k: int = i % {mod_k}
+        d[k] = d.get(k, 0) + 1
+    return d
+
+def sum_items(d: dict[int, int]) -> int:
+    s: int = 0
+    for k, v in d.items():
+        if k in d:
+            s += k * v
+    return s + len(d)
+
+def str_lookup(d: dict[str, int], key: str) -> int:
+    return d[key]
+
+tag_a = build_tag("k", {n_tag})
+tag_u = build_tag("ລ", 3)
+sc = scan_str({hay:?}, {needle:?})
+dc = count_ints({n})
+si = sum_items(dc)
+lv = str_lookup({{"a": 7, "b": 13}}, "b")
+ke = False
+try:
+    str_lookup({{"a": 7}}, "miss")
+except KeyError:
+    ke = True
+print(tag_a, tag_u, sc, si, lv, ke)
+"#,
+            n_tag = 1 + rng.gen_range(5)
+        );
+        run_pair(&dir.join(format!("t3_{idx}.py")), &src, false, None);
+    }
+
+    // 4. Track 4: Turbo CompiledCapi (unboxed int64, BigInt 10**30, float, ZeroDivisionError, KeyError, custom __mul__)
+    for idx in 0..(6 * scale) {
+        let factor = (rng.gen_range(7) as i64) - 3;
+        let big_mode = rng.gen_range(4);
+        let extra_val = match big_mode {
+            0 => "10 ** 30",
+            1 => "1.5",
+            2 => "-42",
+            _ => "CustomVal(5)",
+        };
+        let n_rng = 5 + rng.gen_range(40);
+        let src = format!(
+            r#"FACTOR = {factor}
+
+class CustomVal:
+    def __init__(self, v):
+        self.v = v
+    def __mul__(self, other):
+        return self.v * other + 2
+
+def dyn_sum(items, mapping):
+    total = 0
+    for x in items:
+        total += mapping[x] * FACTOR
+    return total
+
+def dyn_range(n, bonus):
+    acc = 0
+    for i in range(n):
+        acc += i * bonus
+    return acc
+
+def dyn_div(a, b):
+    acc = 0
+    for _ in range(2):
+        acc += a / b
+    return acc
+
+r_ok = dyn_sum(["a", "b", "a"], {{"a": 10, "b": -3}})
+r_ex = dyn_sum(["a", "x"], {{"a": 5, "x": {extra_val}}})
+r_empty = dyn_sum([], {{"a": 1}})
+r_rng = dyn_range({n_rng}, 3)
+k_err = False
+try:
+    dyn_sum(["missing"], {{"a": 1}})
+except KeyError:
+    k_err = True
+z_err = False
+try:
+    dyn_div(10, 0)
+except ZeroDivisionError:
+    z_err = True
+print(r_ok, r_ex, r_empty, r_rng, k_err, z_err)
+"#
+        );
+        run_pair(&dir.join(format!("t4_{idx}.py")), &src, false, None);
+    }
+
+    // 5. Track 5: pkg_aot safety parity check
+    let pkg_dir = dir.join("fuzz_aot_pkg");
+    std::fs::create_dir_all(&pkg_dir).unwrap();
+    let mult = 2 + rng.gen_range(9);
+    std::fs::write(
+        pkg_dir.join("__init__.py"),
+        "from .ops import compute\n__all__ = ['compute']\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg_dir.join("ops.py"),
+        format!(
+            "def compute(n: int) -> int:\n    s = 0\n    for i in range(n):\n        s += (i * {mult}) % 97\n    return s\ndef meta() -> tuple[str, str]:\n    return (__package__ or '', __file__ or '')\n"
+        ),
+    )
+    .unwrap();
+    let prev_pp = std::env::var("PYTHONPATH").unwrap_or_default();
+    let new_pp = if prev_pp.is_empty() {
+        dir.display().to_string()
+    } else {
+        format!("{}:{prev_pp}", dir.display())
+    };
+    let old_pp = std::env::var_os("PYTHONPATH");
+    unsafe { std::env::set_var("PYTHONPATH", &new_pp) };
+    let _ = sabik::runtime::pkg_aot::optimize_packages(
+        &dir,
+        &["fuzz_aot_pkg".to_string()],
+        sabik::project::config::TargetCpu::Portable,
+    )
+    .expect("optimize fuzz_aot_pkg");
+    let app = dir.join("t5_app.py");
+    let app_src = "import fuzz_aot_pkg\nfrom fuzz_aot_pkg import ops\np, f = ops.meta()\nassert p == 'fuzz_aot_pkg' and f.endswith('ops.py')\nprint(fuzz_aot_pkg.compute(1200))\n";
+    run_pair(&app, app_src, true, Some(&dir));
+    unsafe {
+        if let Some(v) = old_pp {
+            std::env::set_var("PYTHONPATH", v);
+        } else {
+            std::env::remove_var("PYTHONPATH");
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

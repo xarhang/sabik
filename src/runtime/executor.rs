@@ -212,6 +212,17 @@ fn stage_local_pys_deps(
 
 /// Compile and execute a `.pys` or `.py` file via the discovered `.venv` or system `python3`.
 pub fn execute_file(file: &Path, args: &[String], force_strict: bool) -> Result<ExecOutput> {
+    execute_file_with_options(file, args, force_strict, false)
+}
+
+/// Compile and execute a `.pys` or `.py` file, optionally enabling pure-Python 3rd-party
+/// package AOT caching and `sys.meta_path` hot-patching (`--opt-deps`).
+pub fn execute_file_with_options(
+    file: &Path,
+    args: &[String],
+    force_strict: bool,
+    opt_deps: bool,
+) -> Result<ExecOutput> {
     let source = std::fs::read_to_string(file)
         .with_context(|| format!("Failed to read '{}'", file.display()))?;
     let compiled = compile_source(file, &source, force_strict);
@@ -241,16 +252,58 @@ pub fn execute_file(file: &Path, args: &[String], force_strict: bool) -> Result<
     let compiled_pairs = compile_regions_parallel(&regions, cfg.target_cpu);
 
     let bridge = build_native_bridge(&file.display().to_string(), &compiled_pairs);
-    let has_native_bridge = !bridge.post_def_bindings.is_empty();
+    let has_native_bridge = bridge.has_injections();
+    let use_opt_deps = opt_deps || std::env::var("SABIK_OPT_DEPS").as_deref() == Ok("1");
 
     let exec_path: PathBuf;
     let mut temp_file_guard: Option<PathBuf> = None;
     let mut active_sm = transformed.source_map.clone();
 
-    if hir.is_pys || has_native_bridge {
+    if hir.is_pys || has_native_bridge || use_opt_deps {
         let (mut final_py, shifted_sm) =
             merge_native_bridge_into_python(&hir, &transformed, &bridge);
         active_sm = shifted_sm;
+        if use_opt_deps {
+            let mut dep_pkgs: Vec<String> = Vec::new();
+            for imp in &hir.imports {
+                if imp.level == 0 && !imp.module.is_empty() {
+                    let top = imp.module.split('.').next().unwrap_or("").to_string();
+                    if !top.is_empty() && !dep_pkgs.contains(&top) {
+                        dep_pkgs.push(top);
+                    }
+                }
+            }
+            if !dep_pkgs.is_empty() {
+                let _ = crate::runtime::pkg_aot::optimize_packages(
+                    &project_root,
+                    &dep_pkgs,
+                    cfg.target_cpu,
+                );
+            }
+            let aot_dir = crate::runtime::pkg_aot::pkg_aot_cache_dir(&python_bin);
+            let hook_code = crate::runtime::pkg_aot::build_pkg_aot_hook_code(&aot_dir);
+            let hook_lines = hook_code.bytes().filter(|&b| b == b'\n').count();
+            let has_future = final_py.starts_with("from __future__ import annotations\n");
+            if has_future {
+                let rest = final_py
+                    .strip_prefix("from __future__ import annotations\n")
+                    .unwrap_or(&final_py);
+                final_py = format!("from __future__ import annotations\n{hook_code}{rest}");
+            } else {
+                final_py = format!("{hook_code}{final_py}");
+            }
+            let mut re_sm = SourceMap::from_source(&source);
+            for orig_line in 1..=active_sm.line_count() {
+                // Shift previously recorded lines by hook_lines
+                if let Some((gen_line, _)) = (1..=active_sm.line_count() + 4096)
+                    .filter_map(|gl| active_sm.map_generated_line(gl).map(|ol| (gl, ol)))
+                    .find(|(_, ol)| *ol == orig_line)
+                {
+                    re_sm.record_generated_line(gen_line + hook_lines, orig_line);
+                }
+            }
+            active_sm = re_sm;
+        }
         if !final_py.ends_with('\n') {
             final_py.push('\n');
         }

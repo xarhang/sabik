@@ -76,6 +76,47 @@ pub struct HirImport {
     pub level: u32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HirClassField {
+    pub name: String,
+    pub ty: PysType,
+    #[serde(default)]
+    pub has_default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HirClassMethod {
+    pub name: String,
+    pub sig: FunctionSig,
+    pub start_line: usize,
+    pub end_line: usize,
+    #[serde(default)]
+    pub is_static: bool,
+    #[serde(default)]
+    pub is_classmethod: bool,
+    #[serde(default)]
+    pub is_property: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HirClass {
+    pub name: String,
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub start_line: usize,
+    pub end_line: usize,
+    #[serde(default)]
+    pub bases: Vec<String>,
+    #[serde(default)]
+    pub decorators: Vec<String>,
+    #[serde(default)]
+    pub is_dataclass: bool,
+    #[serde(default)]
+    pub fields: Vec<HirClassField>,
+    #[serde(default)]
+    pub methods: Vec<HirClassMethod>,
+}
+
 /// Unified Typed High-Level Intermediate Representation shared across all backends:
 /// Python transformer, `pys emit-py`, `pys explain`, `pys context`, `pys schema`, C++20 codegen, and LSP/MCP.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +129,8 @@ pub struct HirModule {
     pub interface_spans: Vec<InterfaceSpan>,
     pub inline_shape_spans: Vec<InlineShapeSpan>,
     pub functions: Vec<HirFunction>,
+    #[serde(default)]
+    pub classes: Vec<HirClass>,
     pub call_sites: Vec<HirCallSite>,
     pub imports: Vec<HirImport>,
     pub top_level_vars: BTreeMap<String, PysType>,

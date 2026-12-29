@@ -63,6 +63,13 @@ fn detect_python_include_dirs() -> Vec<PathBuf> {
     Vec::new()
 }
 
+/// Returns `true` when CPython development headers (`Python.h`) are available for
+/// compiling `METH_FASTCALL` shims, native `PyTypeObject` classes, `dict[K, V]`
+/// boundaries, and general C-API compiled functions.
+pub fn has_python_headers() -> bool {
+    !detect_python_include_dirs().is_empty()
+}
+
 #[derive(Debug, Clone)]
 pub struct CppToolchain {
     pub program: String,
@@ -143,13 +150,16 @@ pub fn compile_or_load_region(
         .unwrap_or("prebuilt-only");
 
     let py_includes = detect_python_include_dirs();
+    if region.spec.requires_python_h && py_includes.is_empty() {
+        return Ok(None);
+    }
     let capi_tag = if !py_includes.is_empty() {
         "capi"
     } else {
         "nocapi"
     };
     let key_input = format!(
-        "v16|{}|{}|{}|{}|{}",
+        "v19|{}|{}|{}|{}|{}",
         cpu_fp,
         capi_tag,
         if region.spec.fast_math {

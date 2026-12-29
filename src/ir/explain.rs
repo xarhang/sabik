@@ -54,6 +54,7 @@ pub fn format_explain_human(report: &ExplainReport) -> String {
         let badge = match f.tier {
             ExecTier::NativeSimdNogil => "NATIVE-SIMD-NOGIL",
             ExecTier::NativeScalar => "NATIVE-SCALAR",
+            ExecTier::CompiledCapi => "COMPILED-CAPI",
             ExecTier::PythonZeroCost => "PYTHON-ZERO-COST",
             ExecTier::PythonFallback => "PYTHON-FALLBACK",
         };

@@ -9,8 +9,8 @@ use crate::frontend::types::{
     TypeEnv, VarBinding,
 };
 use crate::ir::hir::{
-    CallTrust, HirCallSite, HirFunction, HirImport, HirModule, InlineShapeSpan, InterfaceSpan,
-    ModuleHashes,
+    CallTrust, HirCallSite, HirClass, HirClassField, HirClassMethod, HirFunction, HirImport,
+    HirModule, InlineShapeSpan, InterfaceSpan, ModuleHashes,
 };
 use crate::project::cache_db::{compute_transitive_key, sha256_hex};
 use crate::source_map::SourceMap;
@@ -385,6 +385,7 @@ impl<'a> TypeChecker<'a> {
 
         // Pass 2: Check function bodies & top-level statements
         let mut hir_functions = Vec::new();
+        let mut hir_classes = Vec::new();
         for stmt in &module.body {
             match stmt {
                 Stmt::FunctionDef(f) => {
@@ -395,6 +396,7 @@ impl<'a> TypeChecker<'a> {
                     let start_u32 = u32::from(cls.range().start());
                     if !self.interface_offsets.contains(&start_u32) {
                         self.check_class_methods(cls);
+                        hir_classes.push(self.build_hir_class(cls));
                     }
                 }
                 Stmt::TypeAlias(_) => {}
@@ -457,6 +459,7 @@ impl<'a> TypeChecker<'a> {
             interface_spans: self.interface_spans.clone(),
             inline_shape_spans: self.inline_shape_spans.clone(),
             functions: hir_functions,
+            classes: hir_classes,
             call_sites: self.call_sites.clone(),
             imports: self.imports.clone(),
             top_level_vars: self.top_level_vars.clone(),
@@ -1860,6 +1863,200 @@ impl<'a> TypeChecker<'a> {
                 is_final: true,
             },
         );
+    }
+
+    fn build_hir_class(&mut self, cls: &ast::StmtClassDef) -> HirClass {
+        let name = cls.name.to_string();
+        let start_byte = usize::from(cls.range().start());
+        let end_byte = usize::from(cls.range().end());
+        let start_line = self.sm.byte_to_pos(self.source, start_byte).line;
+        let end_line = self
+            .sm
+            .byte_to_pos(self.source, end_byte.saturating_sub(1).max(start_byte))
+            .line;
+
+        let bases: Vec<String> = cls
+            .arguments
+            .as_ref()
+            .map(|args| {
+                args.args
+                    .iter()
+                    .map(|e| match e {
+                        Expr::Name(n) => n.id.to_string(),
+                        Expr::Attribute(a) => a.attr.to_string(),
+                        _ => "<expr>".to_string(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut decorators = Vec::new();
+        let mut is_dataclass = false;
+        for dec in &cls.decorator_list {
+            let dname = match &dec.expression {
+                Expr::Name(n) => n.id.to_string(),
+                Expr::Attribute(a) => a.attr.to_string(),
+                Expr::Call(c) => match c.func.as_ref() {
+                    Expr::Name(n) => n.id.to_string(),
+                    Expr::Attribute(a) => a.attr.to_string(),
+                    _ => "<expr>".to_string(),
+                },
+                _ => "<expr>".to_string(),
+            };
+            if dname == "dataclass" {
+                is_dataclass = true;
+            }
+            decorators.push(dname);
+        }
+
+        // Preserve declared field order from class annotations first, then any extra __init__ self.<attr> fields
+        let mut field_names = Vec::new();
+        let mut field_defaults: BTreeMap<String, bool> = BTreeMap::new();
+        let mut field_tys: BTreeMap<String, PysType> = BTreeMap::new();
+
+        for stmt in &cls.body {
+            if let Stmt::AnnAssign(aa) = stmt {
+                if let Expr::Name(n) = aa.target.as_ref() {
+                    let fname = n.id.to_string();
+                    if !field_names.contains(&fname) {
+                        field_names.push(fname.clone());
+                    }
+                    field_defaults.insert(fname.clone(), aa.value.is_some());
+                    let ty = self.resolve_type_expr(&aa.annotation);
+                    field_tys.insert(fname, ty);
+                }
+            }
+        }
+        let class_attrs = self.env.classes.get(&name);
+        if let Some(attrs) = class_attrs {
+            // Also include fields assigned in __init__ (in AST order if possible)
+            for stmt in &cls.body {
+                if let Stmt::FunctionDef(f) = stmt {
+                    if f.name.as_str() == "__init__" {
+                        for body_stmt in &f.body {
+                            if let Stmt::Assign(a) = body_stmt {
+                                for tgt in &a.targets {
+                                    if let Expr::Attribute(attr) = tgt {
+                                        if matches!(attr.value.as_ref(), Expr::Name(n) if n.id.as_str() == "self")
+                                        {
+                                            let fname = attr.attr.to_string();
+                                            if !field_names.contains(&fname) {
+                                                field_names.push(fname.clone());
+                                            }
+                                        }
+                                    }
+                                }
+                            } else if let Stmt::AnnAssign(aa) = body_stmt {
+                                if let Expr::Attribute(attr) = aa.target.as_ref() {
+                                    if matches!(attr.value.as_ref(), Expr::Name(n) if n.id.as_str() == "self")
+                                    {
+                                        let fname = attr.attr.to_string();
+                                        if !field_names.contains(&fname) {
+                                            field_names.push(fname.clone());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for (fname, fty) in attrs {
+                if !field_tys.contains_key(fname) && field_names.contains(fname) {
+                    field_tys.insert(fname.clone(), fty.clone());
+                }
+            }
+        }
+
+        let fields: Vec<HirClassField> = field_names
+            .into_iter()
+            .filter_map(|fname| {
+                let ty = field_tys
+                    .get(&fname)
+                    .cloned()
+                    .or_else(|| class_attrs.and_then(|m| m.get(&fname).cloned()))?;
+                // Skip method/property names accidentally added to class_attrs
+                if matches!(ty, PysType::Callable { .. }) {
+                    return None;
+                }
+                let has_default = field_defaults.get(&fname).copied().unwrap_or(false);
+                Some(HirClassField {
+                    name: fname,
+                    ty,
+                    has_default,
+                })
+            })
+            .collect();
+
+        let class_methods_map = self.env.class_methods.get(&name);
+        let mut methods = Vec::new();
+        for stmt in &cls.body {
+            if let Stmt::FunctionDef(f) = stmt {
+                let mname = f.name.to_string();
+                let msb = usize::from(f.range().start());
+                let meb = usize::from(f.range().end());
+                let mstart_line = self.sm.byte_to_pos(self.source, msb).line;
+                let mend_line = self
+                    .sm
+                    .byte_to_pos(self.source, meb.saturating_sub(1).max(msb))
+                    .line;
+                let mut is_static = false;
+                let mut is_classmethod = false;
+                let mut is_property = false;
+                for dec in &f.decorator_list {
+                    if let Expr::Name(n) = &dec.expression {
+                        match n.id.as_str() {
+                            "staticmethod" => is_static = true,
+                            "classmethod" => is_classmethod = true,
+                            "property" => is_property = true,
+                            _ => {}
+                        }
+                    }
+                }
+                let sig = class_methods_map
+                    .and_then(|m| m.get(&mname).cloned())
+                    .unwrap_or_else(|| FunctionSig {
+                        name: mname.clone(),
+                        params: Vec::new(),
+                        return_type: PysType::Unknown,
+                        is_variadic: false,
+                        has_kwargs: false,
+                        vararg_ty: None,
+                        kwarg_ty: None,
+                        method_kind: if is_static {
+                            MethodKind::StaticMethod
+                        } else if is_classmethod {
+                            MethodKind::ClassMethod
+                        } else if is_property {
+                            MethodKind::Property
+                        } else {
+                            MethodKind::Instance
+                        },
+                    });
+                methods.push(HirClassMethod {
+                    name: mname,
+                    sig,
+                    start_line: mstart_line,
+                    end_line: mend_line,
+                    is_static,
+                    is_classmethod,
+                    is_property,
+                });
+            }
+        }
+
+        HirClass {
+            name,
+            start_byte,
+            end_byte,
+            start_line,
+            end_line,
+            bases,
+            decorators,
+            is_dataclass,
+            fields,
+            methods,
+        }
     }
 
     fn check_class_methods(&mut self, cls: &ast::StmtClassDef) {

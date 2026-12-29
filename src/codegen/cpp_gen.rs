@@ -1,4 +1,6 @@
-use crate::codegen::abi::{tuple_c_tag, NativeFuncSpec, NativeParam, NativeType, CPP_PREAMBLE};
+use crate::codegen::abi::{
+    tuple_c_tag, NativeFuncSpec, NativeParam, NativeType, RegionKind, CPP_PREAMBLE,
+};
 use crate::frontend::parser::parse_module_py314;
 use crate::frontend::types::{ObjectShape, PysType};
 use crate::ir::analysis::{ExecTier, RegionAnalysis};
@@ -14,7 +16,7 @@ pub struct GeneratedCppRegion {
     pub cpp_source: String,
 }
 
-fn pys_to_native_type(ty: &PysType) -> Option<NativeType> {
+pub(crate) fn pys_to_native_type(ty: &PysType) -> Option<NativeType> {
     match ty {
         PysType::Int => Some(NativeType::I64),
         PysType::Float => Some(NativeType::F64),
@@ -24,6 +26,13 @@ fn pys_to_native_type(ty: &PysType) -> Option<NativeType> {
         PysType::Bytes => Some(NativeType::SliceU8),
         PysType::I64Array => Some(NativeType::SliceI64),
         PysType::F64Array => Some(NativeType::SliceF64),
+        PysType::Dict(k, v) => match (k.as_ref(), v.as_ref()) {
+            (PysType::Int, PysType::Int) => Some(NativeType::DictI64I64),
+            (PysType::Int, PysType::Float) => Some(NativeType::DictI64F64),
+            (PysType::Str, PysType::Int) => Some(NativeType::DictStrI64),
+            (PysType::Str, PysType::Float) => Some(NativeType::DictStrF64),
+            _ => None,
+        },
         PysType::Tuple(ts) if (1..=8).contains(&ts.len()) => {
             let mut elems = Vec::with_capacity(ts.len());
             for t in ts {
@@ -53,6 +62,7 @@ fn pys_to_native_type(ty: &PysType) -> Option<NativeType> {
 
 fn pys_to_native_ret_type(ty: &PysType) -> Option<NativeType> {
     match ty {
+        PysType::Str => Some(NativeType::OwnedStr),
         PysType::Bytes => Some(NativeType::VecU8),
         PysType::List(inner) => match inner.as_ref() {
             PysType::Int => Some(NativeType::VecI64),
@@ -63,33 +73,39 @@ fn pys_to_native_ret_type(ty: &PysType) -> Option<NativeType> {
     }
 }
 
-fn c_return_type_name(ty: &NativeType) -> String {
+pub(crate) fn c_return_type_name(ty: &NativeType) -> String {
     match ty {
         NativeType::VecI64 => "PysOwnedI64".to_string(),
         NativeType::VecF64 => "PysOwnedF64".to_string(),
-        NativeType::VecU8 => "PysOwnedU8".to_string(),
+        NativeType::VecU8 | NativeType::OwnedStr => "PysOwnedU8".to_string(),
         other => c_type_name(other),
     }
 }
 
-fn c_type_name(ty: &NativeType) -> String {
+pub(crate) fn c_type_name(ty: &NativeType) -> String {
     match ty {
         NativeType::I64 => "int64_t".to_string(),
         NativeType::F64 => "double".to_string(),
         NativeType::Bool => "bool".to_string(),
         NativeType::Void => "void".to_string(),
         NativeType::StrView => "PysStrView".to_string(),
+        NativeType::OwnedStr => "std::string".to_string(),
         NativeType::SliceU8 => "PysSliceU8".to_string(),
         NativeType::SliceI64 | NativeType::ListI64 => "PysSliceI64".to_string(),
         NativeType::SliceF64 | NativeType::ListF64 => "PysSliceF64".to_string(),
         NativeType::VecI64 => "std::vector<int64_t>".to_string(),
         NativeType::VecF64 => "std::vector<double>".to_string(),
         NativeType::VecU8 => "std::vector<uint8_t>".to_string(),
+        NativeType::DictI64I64 => "std::unordered_map<int64_t, int64_t>".to_string(),
+        NativeType::DictI64F64 => "std::unordered_map<int64_t, double>".to_string(),
+        NativeType::DictStrI64 => "std::unordered_map<std::string, int64_t>".to_string(),
+        NativeType::DictStrF64 => "std::unordered_map<std::string, double>".to_string(),
         NativeType::Tuple(elems) => format!("PysTuple_{}", tuple_c_tag(elems)),
         NativeType::Struct(s) | NativeType::StructVal(s) => {
             format!("PysStruct_{}", cpp_ident(&s.name))
         }
         NativeType::SliceStruct(s) => format!("PysSliceStruct_{}", cpp_ident(&s.name)),
+        NativeType::NativeClassPtr(name) => format!("SabikObj_{}*", cpp_ident(name)),
     }
 }
 
@@ -385,7 +401,7 @@ fn emit_abs_bound_u128(
     }
 }
 
-fn cpp_string_literal(s: &str) -> String {
+pub(crate) fn cpp_string_literal(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for b in s.bytes() {
@@ -403,7 +419,7 @@ fn cpp_string_literal(s: &str) -> String {
     out
 }
 
-fn cpp_ident(name: &str) -> String {
+pub(crate) fn cpp_ident(name: &str) -> String {
     let bytes = name.as_bytes();
     let is_safe_ascii = !bytes.is_empty()
         && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
@@ -479,6 +495,11 @@ pub fn generate_cpp_regions(
         return Vec::new();
     };
     let sm = SourceMap::from_source(original_source);
+    let native_classes = crate::codegen::class_gen::collect_native_class_layouts(
+        hir,
+        original_source,
+        lowered_parse_source,
+    );
     let mut regions = Vec::new();
 
     // Index all AST functions by name for whole-call-graph `static inline` helper emission
@@ -490,6 +511,18 @@ pub fn generate_cpp_regions(
     }
 
     for rinfo in &analysis.functions {
+        if rinfo.tier == ExecTier::CompiledCapi {
+            if let (Some(hf), Some(&ast_fn)) =
+                (hir.get_function(&rinfo.name), ast_fns.get(&rinfo.name))
+            {
+                if let Some(capi_reg) =
+                    crate::codegen::capi_gen::generate_capi_region(hf, ast_fn, &rinfo.region_sha256)
+                {
+                    regions.push(capi_reg);
+                }
+            }
+            continue;
+        }
         if !matches!(
             rinfo.tier,
             ExecTier::NativeScalar | ExecTier::NativeSimdNogil
@@ -509,6 +542,7 @@ pub fn generate_cpp_regions(
         let mut params = Vec::new();
         let mut ok = true;
         let mut structs: BTreeMap<String, ObjectShape> = BTreeMap::new();
+        let mut used_native_classes: BTreeSet<String> = BTreeSet::new();
         for p in &hf.sig.params {
             if let Some(nt) = pys_to_native_type(&p.ty) {
                 if let NativeType::Struct(ref sh)
@@ -522,6 +556,18 @@ pub fn generate_cpp_regions(
                     ty: nt,
                     mutates: mutated_params.contains(&p.name),
                 });
+            } else if let PysType::Class(ref cname) = p.ty {
+                if native_classes.contains_key(cname) {
+                    used_native_classes.insert(cname.clone());
+                    params.push(NativeParam {
+                        name: p.name.clone(),
+                        ty: NativeType::NativeClassPtr(cname.clone()),
+                        mutates: mutated_params.contains(&p.name),
+                    });
+                } else {
+                    ok = false;
+                    break;
+                }
             } else {
                 ok = false;
                 break;
@@ -615,6 +661,7 @@ pub fn generate_cpp_regions(
                 ret_ty: hret_val.clone(),
                 inlined_helpers: &inlined_helpers,
                 structs: &structs,
+                native_classes: &native_classes,
                 ok: true,
                 trap_var: "_pys_trap",
                 loop_depth: 0,
@@ -668,6 +715,7 @@ pub fn generate_cpp_regions(
             ret_ty: ret_ty.clone(),
             inlined_helpers: &inlined_helpers,
             structs: &structs,
+            native_classes: &native_classes,
             ok: true,
             trap_var: "_pys_trap",
             loop_depth: 0,
@@ -702,46 +750,101 @@ pub fn generate_cpp_regions(
         }
         cpp.push_str(&helper_cpp);
 
+        let uses_cls_abi = !used_native_classes.is_empty();
+        let uses_dict_abi = params.iter().any(|p| {
+            matches!(
+                p.ty,
+                NativeType::DictI64I64
+                    | NativeType::DictI64F64
+                    | NativeType::DictStrI64
+                    | NativeType::DictStrF64
+            )
+        }) || matches!(
+            ret_ty,
+            NativeType::DictI64I64
+                | NativeType::DictI64F64
+                | NativeType::DictStrI64
+                | NativeType::DictStrF64
+        );
+        let capi_only_abi = uses_dict_abi || uses_cls_abi;
+        let c_ret_str = if capi_only_abi {
+            "void".to_string()
+        } else {
+            c_return_type_name(&ret_ty)
+        };
         let mut c_params: Vec<String> = params
             .iter()
             .map(|p| match &p.ty {
                 NativeType::Struct(_) => {
                     format!("const {}* {}", c_type_name(&p.ty), cpp_ident(&p.name))
                 }
+                NativeType::DictI64I64
+                | NativeType::DictI64F64
+                | NativeType::DictStrI64
+                | NativeType::DictStrF64 => {
+                    format!("const {}& {}", c_type_name(&p.ty), cpp_ident(&p.name))
+                }
                 _ => format!("{} {}", c_type_name(&p.ty), cpp_ident(&p.name)),
             })
             .collect();
         c_params.push("PysTrapInfo* _pys_trap".to_string());
 
+        let fn_linkage = if capi_only_abi {
+            "static"
+        } else {
+            "extern \"C\""
+        };
+        let fn_ret_actual = if capi_only_abi {
+            c_type_name(&ret_ty)
+        } else {
+            c_ret_str
+        };
+
+        if uses_cls_abi {
+            cpp.push_str("\n#ifdef SABIK_HAS_PYTHON_H\n");
+            for cname in &used_native_classes {
+                if let Some(layout) = native_classes.get(cname) {
+                    cpp.push_str(&crate::codegen::class_gen::emit_native_class_struct_def(
+                        layout,
+                    ));
+                }
+            }
+        }
+
         cpp.push_str(&format!(
-            "\nextern \"C\" {} {}({}) {{\n",
-            c_return_type_name(&ret_ty),
+            "\n{fn_linkage} {fn_ret_actual} {}({}) {{\n",
             c_symbol,
             c_params.join(", ")
         ));
         cpp.push_str(&body_code);
         if ret_ty != NativeType::Void {
-            cpp.push_str(&format!(
-                "    return {}{{}};\n",
-                c_return_type_name(&ret_ty)
-            ));
+            cpp.push_str(&format!("    return {}{{}};\n", fn_ret_actual));
         }
         cpp.push_str("}\n");
+        if uses_cls_abi {
+            cpp.push_str("#endif\n");
+        }
 
-        // Optional CPython C-API `METH_FASTCALL` shim for scalar, buffer, list, and scalar-struct functions (~40-60ns vs ~939ns ctypes)
+        // Optional CPython C-API `METH_FASTCALL` shim (~40-60ns vs ~939ns ctypes)
         let supports_fastcall = params.iter().all(|p| {
             matches!(
                 p.ty,
                 NativeType::I64
                     | NativeType::F64
                     | NativeType::Bool
+                    | NativeType::StrView
                     | NativeType::SliceU8
                     | NativeType::SliceI64
                     | NativeType::SliceF64
                     | NativeType::ListI64
                     | NativeType::ListF64
+                    | NativeType::DictI64I64
+                    | NativeType::DictI64F64
+                    | NativeType::DictStrI64
+                    | NativeType::DictStrF64
                     | NativeType::Struct(_)
                     | NativeType::StructVal(_)
+                    | NativeType::NativeClassPtr(_)
             )
         }) && matches!(
             ret_ty,
@@ -749,9 +852,14 @@ pub fn generate_cpp_regions(
                 | NativeType::F64
                 | NativeType::Bool
                 | NativeType::Void
+                | NativeType::OwnedStr
                 | NativeType::VecI64
                 | NativeType::VecF64
                 | NativeType::VecU8
+                | NativeType::DictI64I64
+                | NativeType::DictI64F64
+                | NativeType::DictStrI64
+                | NativeType::DictStrF64
                 | NativeType::Tuple(_)
                 | NativeType::Struct(_)
                 | NativeType::StructVal(_)
@@ -768,10 +876,27 @@ pub fn generate_cpp_regions(
                 ret: ret_ty,
                 region_sha256: rinfo.region_sha256.clone(),
                 fast_math: hf.is_fast_math,
+                kind: RegionKind::PureFunction,
+                requires_python_h: capi_only_abi,
             },
             cpp_source: cpp,
         });
     }
+
+    // Track 1: Full C PyTypeObject compiled classes (zero __dict__)
+    regions.extend(crate::codegen::class_gen::generate_class_regions(
+        hir,
+        original_source,
+        lowered_parse_source,
+    ));
+
+    // Track 2: Top-level loop auto-outlining (supports direct NativeClassPtr field access)
+    regions.extend(crate::codegen::top_loop::generate_top_loop_regions(
+        hir,
+        original_source,
+        lowered_parse_source,
+        &native_classes,
+    ));
 
     regions
 }
@@ -869,17 +994,18 @@ fn detect_par_reduction(body: &[Stmt], vars: &HashMap<String, NativeType>) -> Op
     None
 }
 
-struct FnCppEmitter<'a> {
-    source: &'a str,
-    sm: &'a SourceMap,
-    vars: HashMap<String, NativeType>,
-    ret_ty: NativeType,
-    inlined_helpers: &'a HashMap<String, (Vec<NativeType>, NativeType)>,
-    structs: &'a BTreeMap<String, ObjectShape>,
-    ok: bool,
-    trap_var: &'static str,
-    loop_depth: usize,
-    in_par_body: bool,
+pub(crate) struct FnCppEmitter<'a> {
+    pub(crate) source: &'a str,
+    pub(crate) sm: &'a SourceMap,
+    pub(crate) vars: HashMap<String, NativeType>,
+    pub(crate) ret_ty: NativeType,
+    pub(crate) inlined_helpers: &'a HashMap<String, (Vec<NativeType>, NativeType)>,
+    pub(crate) structs: &'a BTreeMap<String, ObjectShape>,
+    pub(crate) native_classes: &'a BTreeMap<String, crate::codegen::class_gen::NativeClassLayout>,
+    pub(crate) ok: bool,
+    pub(crate) trap_var: &'static str,
+    pub(crate) loop_depth: usize,
+    pub(crate) in_par_body: bool,
 }
 
 impl<'a> FnCppEmitter<'a> {
@@ -899,7 +1025,7 @@ impl<'a> FnCppEmitter<'a> {
         }
     }
 
-    fn emit_stmt(&mut self, stmt: &Stmt, indent: usize, out: &mut String) {
+    pub(crate) fn emit_stmt(&mut self, stmt: &Stmt, indent: usize, out: &mut String) {
         let pad = "    ".repeat(indent);
         let tv = self.trap_var;
         match stmt {
@@ -945,6 +1071,27 @@ impl<'a> FnCppEmitter<'a> {
             }
             Stmt::Return(r) => {
                 if let Some(v) = &r.value {
+                    if self.ret_ty == NativeType::OwnedStr {
+                        let Some((code, vt)) = self.emit_expr(v) else {
+                            self.ok = false;
+                            return;
+                        };
+                        let str_conv = match vt {
+                            NativeType::OwnedStr => code,
+                            NativeType::StrView => {
+                                format!("std::string({code}.data ? {code}.data : \"\", {code}.len)")
+                            }
+                            _ => {
+                                self.ok = false;
+                                return;
+                            }
+                        };
+                        out.push_str(&format!(
+                            "{pad}{{\n{pad}    std::string _rs = ({str_conv});\n{pad}    if ({tv}->status != PYS_OK) {}\n{pad}    if (_rs.empty()) return PysOwnedU8{{nullptr, 0}};\n{pad}    uint8_t* _op = new uint8_t[_rs.size()];\n{pad}    std::memcpy(_op, _rs.data(), _rs.size());\n{pad}    return PysOwnedU8{{_op, _rs.size()}};\n{pad}}}\n",
+                            self.trap_ret()
+                        ));
+                        return;
+                    }
                     if matches!(
                         self.ret_ty,
                         NativeType::VecI64 | NativeType::VecF64 | NativeType::VecU8
@@ -1056,15 +1203,86 @@ impl<'a> FnCppEmitter<'a> {
                             ));
                         }
                     }
+                    Expr::Attribute(attr) => {
+                        if let Expr::Name(obj_n) = attr.value.as_ref() {
+                            if let Some(NativeType::NativeClassPtr(cls_name)) =
+                                self.vars.get(obj_n.id.as_str()).cloned()
+                            {
+                                if let Some(layout) = self.native_classes.get(&cls_name) {
+                                    if let Some(f) = layout
+                                        .fields
+                                        .iter()
+                                        .find(|f| f.name == attr.attr.as_str() && f.is_scalar)
+                                    {
+                                        let oc = cpp_ident(obj_n.id.as_str());
+                                        out.push_str(&format!(
+                                            "{pad}{oc}->{} = static_cast<{}>({val_code});\n{pad}if ({tv}->status != PYS_OK) {}\n",
+                                            f.cname,
+                                            f.c_type,
+                                            self.trap_ret()
+                                        ));
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                        self.ok = false;
+                    }
                     Expr::Subscript(s) => {
                         if let Expr::Name(arr) = s.value.as_ref() {
+                            let arr_name = cpp_ident(arr.id.as_str());
+                            let arr_ty = self.vars.get(arr.id.as_str()).cloned();
+                            // Native dict[K, V] assignment: `d[k] = v`
+                            if matches!(
+                                arr_ty,
+                                Some(
+                                    NativeType::DictI64I64
+                                        | NativeType::DictI64F64
+                                        | NativeType::DictStrI64
+                                        | NativeType::DictStrF64
+                                )
+                            ) {
+                                let Some((key_code, key_ty)) = self.emit_expr(&s.slice) else {
+                                    self.ok = false;
+                                    return;
+                                };
+                                let key_expr = match (arr_ty.as_ref().unwrap(), &key_ty) {
+                                    (
+                                        NativeType::DictStrI64 | NativeType::DictStrF64,
+                                        NativeType::StrView,
+                                    ) => {
+                                        format!("std::string({key_code}.data ? {key_code}.data : \"\", {key_code}.len)")
+                                    }
+                                    (
+                                        NativeType::DictStrI64 | NativeType::DictStrF64,
+                                        NativeType::OwnedStr,
+                                    ) => key_code,
+                                    (
+                                        NativeType::DictI64I64 | NativeType::DictI64F64,
+                                        NativeType::I64 | NativeType::Bool,
+                                    ) => {
+                                        format!("static_cast<int64_t>({key_code})")
+                                    }
+                                    _ => {
+                                        self.ok = false;
+                                        return;
+                                    }
+                                };
+                                let val_ct = match arr_ty.as_ref().unwrap() {
+                                    NativeType::DictI64F64 | NativeType::DictStrF64 => "double",
+                                    _ => "int64_t",
+                                };
+                                out.push_str(&format!(
+                                    "{pad}{{\n{pad}    auto _dk = ({key_expr});\n{pad}    auto _dv = static_cast<{val_ct}>({val_code});\n{pad}    if ({tv}->status != PYS_OK) {}\n{pad}    {arr_name}[std::move(_dk)] = _dv;\n{pad}}}\n",
+                                    self.trap_ret()
+                                ));
+                                return;
+                            }
                             let Some((idx_code, _)) = self.emit_expr(&s.slice) else {
                                 self.ok = false;
                                 return;
                             };
                             let (line, col) = self.pos(s.range());
-                            let arr_name = cpp_ident(arr.id.as_str());
-                            let arr_ty = self.vars.get(arr.id.as_str()).cloned();
                             let is_vec = matches!(
                                 arr_ty,
                                 Some(NativeType::VecI64 | NativeType::VecF64 | NativeType::VecU8)
@@ -1115,6 +1333,49 @@ impl<'a> FnCppEmitter<'a> {
                     self.ok = false;
                     return;
                 };
+                // Empty typed dict literal: `d: dict[int, int] = {}` / `dict[str, int]` / etc.
+                if let (Expr::Name(n), Expr::Dict(dct)) = (aa.target.as_ref(), val.as_ref()) {
+                    if dct.items.is_empty() {
+                        if let Expr::Subscript(sub) = aa.annotation.as_ref() {
+                            if let Expr::Name(base) = sub.value.as_ref() {
+                                if matches!(base.id.as_str(), "dict" | "Dict") {
+                                    if let Expr::Tuple(tup) = sub.slice.as_ref() {
+                                        if tup.elts.len() == 2 {
+                                            let dty = match (&tup.elts[0], &tup.elts[1]) {
+                                                (Expr::Name(k), Expr::Name(v)) => {
+                                                    match (k.id.as_str(), v.id.as_str()) {
+                                                        ("int", "int") => {
+                                                            Some(NativeType::DictI64I64)
+                                                        }
+                                                        ("int", "float") => {
+                                                            Some(NativeType::DictI64F64)
+                                                        }
+                                                        ("str", "int") => {
+                                                            Some(NativeType::DictStrI64)
+                                                        }
+                                                        ("str", "float") => {
+                                                            Some(NativeType::DictStrF64)
+                                                        }
+                                                        _ => None,
+                                                    }
+                                                }
+                                                _ => None,
+                                            };
+                                            if let Some(dt) = dty {
+                                                let name = n.id.to_string();
+                                                let cname = cpp_ident(&name);
+                                                let ct = c_type_name(&dt);
+                                                self.vars.insert(name, dt);
+                                                out.push_str(&format!("{pad}{ct} {cname}{{}};\n"));
+                                                return;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 // Empty typed list literal: `out: list[int] = []` / `out: list[float] = []`
                 if let (Expr::Name(n), Expr::List(lst)) = (aa.target.as_ref(), val.as_ref()) {
                     if lst.elts.is_empty() {
@@ -1159,6 +1420,123 @@ impl<'a> FnCppEmitter<'a> {
                 }
             }
             Stmt::AugAssign(aa) => {
+                if let Expr::Attribute(attr) = aa.target.as_ref() {
+                    if let Expr::Name(obj_n) = attr.value.as_ref() {
+                        if let Some(NativeType::NativeClassPtr(cls_name)) =
+                            self.vars.get(obj_n.id.as_str()).cloned()
+                        {
+                            if let Some(layout) = self.native_classes.get(&cls_name) {
+                                if let Some(f) = layout
+                                    .fields
+                                    .iter()
+                                    .find(|f| f.name == attr.attr.as_str() && f.is_scalar)
+                                    .cloned()
+                                {
+                                    let lhs_ty = match f.ty {
+                                        PysType::Int => NativeType::I64,
+                                        PysType::Float => NativeType::F64,
+                                        PysType::Bool => NativeType::Bool,
+                                        _ => {
+                                            self.ok = false;
+                                            return;
+                                        }
+                                    };
+                                    let Some((rhs_code, rhs_ty)) = self.emit_expr(&aa.value) else {
+                                        self.ok = false;
+                                        return;
+                                    };
+                                    let (line, col) = self.pos(aa.range());
+                                    let lhs_c =
+                                        format!("{}->{}", cpp_ident(obj_n.id.as_str()), f.cname);
+                                    let Some((expr_c, _)) = self.emit_binop_code(
+                                        &lhs_c, &lhs_ty, aa.op, &rhs_code, &rhs_ty, line, col,
+                                    ) else {
+                                        self.ok = false;
+                                        return;
+                                    };
+                                    out.push_str(&format!(
+                                        "{pad}{lhs_c} = static_cast<{}>({expr_c});\n{pad}if ({tv}->status != PYS_OK) {}\n",
+                                        f.c_type,
+                                        self.trap_ret()
+                                    ));
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    self.ok = false;
+                    return;
+                }
+                if let Expr::Subscript(s) = aa.target.as_ref() {
+                    if let Expr::Name(dname) = s.value.as_ref() {
+                        if let Some(dty) = self.vars.get(dname.id.as_str()).cloned() {
+                            if matches!(
+                                dty,
+                                NativeType::DictI64I64
+                                    | NativeType::DictI64F64
+                                    | NativeType::DictStrI64
+                                    | NativeType::DictStrF64
+                            ) {
+                                let Some((key_code, key_ty)) = self.emit_expr(&s.slice) else {
+                                    self.ok = false;
+                                    return;
+                                };
+                                let Some((rhs_code, rhs_ty)) = self.emit_expr(&aa.value) else {
+                                    self.ok = false;
+                                    return;
+                                };
+                                let (line, col) = self.pos(aa.range());
+                                let cname = cpp_ident(dname.id.as_str());
+                                let key_expr = match (&dty, &key_ty) {
+                                    (
+                                        NativeType::DictStrI64 | NativeType::DictStrF64,
+                                        NativeType::StrView,
+                                    ) => {
+                                        format!("std::string({key_code}.data ? {key_code}.data : \"\", {key_code}.len)")
+                                    }
+                                    (
+                                        NativeType::DictStrI64 | NativeType::DictStrF64,
+                                        NativeType::OwnedStr,
+                                    ) => key_code,
+                                    (
+                                        NativeType::DictI64I64 | NativeType::DictI64F64,
+                                        NativeType::I64 | NativeType::Bool,
+                                    ) => {
+                                        format!("static_cast<int64_t>({key_code})")
+                                    }
+                                    _ => {
+                                        self.ok = false;
+                                        return;
+                                    }
+                                };
+                                let val_nt = match dty {
+                                    NativeType::DictI64F64 | NativeType::DictStrF64 => {
+                                        NativeType::F64
+                                    }
+                                    _ => NativeType::I64,
+                                };
+                                let Some((expr_c, _)) = self.emit_binop_code(
+                                    "_dit->second",
+                                    &val_nt,
+                                    aa.op,
+                                    &rhs_code,
+                                    &rhs_ty,
+                                    line,
+                                    col,
+                                ) else {
+                                    self.ok = false;
+                                    return;
+                                };
+                                out.push_str(&format!(
+                                    "{pad}{{\n{pad}    auto _dk = ({key_expr});\n{pad}    auto _dit = {cname}.find(_dk);\n{pad}    if (_dit == {cname}.end()) {{ pys_set_trap({tv}, PYS_TRAP_KEY_ERR, {line}, {col}); {} }}\n{pad}    _dit->second = ({expr_c});\n{pad}    if ({tv}->status != PYS_OK) {}\n{pad}}}\n",
+                                    self.trap_ret(),
+                                    self.trap_ret()
+                                ));
+                                return;
+                            }
+                        }
+                    }
+                }
                 if let Expr::Name(n) = aa.target.as_ref() {
                     let name = n.id.as_str();
                     let cname = cpp_ident(name);
@@ -1170,6 +1548,20 @@ impl<'a> FnCppEmitter<'a> {
                         self.ok = false;
                         return;
                     };
+                    if lhs_ty == NativeType::OwnedStr && aa.op == Operator::Add {
+                        let rhs_s = match rhs_ty {
+                            NativeType::OwnedStr => rhs_code,
+                            NativeType::StrView => {
+                                format!("std::string({rhs_code}.data ? {rhs_code}.data : \"\", {rhs_code}.len)")
+                            }
+                            _ => {
+                                self.ok = false;
+                                return;
+                            }
+                        };
+                        out.push_str(&format!("{pad}{cname} += ({rhs_s});\n"));
+                        return;
+                    }
                     let (line, col) = self.pos(aa.range());
                     let Some((expr_code, _)) =
                         self.emit_binop_code(&cname, &lhs_ty, aa.op, &rhs_code, &rhs_ty, line, col)
@@ -1237,10 +1629,90 @@ impl<'a> FnCppEmitter<'a> {
                 out.push_str(&format!("{pad}}}\n"));
             }
             Stmt::For(f) => {
+                // Native dict iteration: `for k, v in d.items():`
+                if let Expr::Tuple(kt) = f.target.as_ref() {
+                    if kt.elts.len() == 2 {
+                        if let (Expr::Name(kvar), Expr::Name(vvar)) = (&kt.elts[0], &kt.elts[1]) {
+                            if let Expr::Call(call) = f.iter.as_ref() {
+                                if let Expr::Attribute(attr) = call.func.as_ref() {
+                                    if attr.attr.as_str() == "items"
+                                        && call.arguments.args.is_empty()
+                                    {
+                                        if let Some((dc, dty)) = self.emit_expr(&attr.value) {
+                                            if let Some((kty, vty)) = match dty {
+                                                NativeType::DictI64I64 => {
+                                                    Some((NativeType::I64, NativeType::I64))
+                                                }
+                                                NativeType::DictI64F64 => {
+                                                    Some((NativeType::I64, NativeType::F64))
+                                                }
+                                                NativeType::DictStrI64 => {
+                                                    Some((NativeType::OwnedStr, NativeType::I64))
+                                                }
+                                                NativeType::DictStrF64 => {
+                                                    Some((NativeType::OwnedStr, NativeType::F64))
+                                                }
+                                                _ => None,
+                                            } {
+                                                let kn = cpp_ident(kvar.id.as_str());
+                                                let vn = cpp_ident(vvar.id.as_str());
+                                                let saved = self.vars.clone();
+                                                self.vars.insert(kvar.id.to_string(), kty);
+                                                self.vars.insert(vvar.id.to_string(), vty);
+                                                out.push_str(&format!("{pad}for (const auto& [{kn}, {vn}] : ({dc})) {{\n"));
+                                                self.loop_depth += 1;
+                                                for s in &f.body {
+                                                    self.emit_stmt(s, indent + 1, out);
+                                                }
+                                                self.loop_depth -= 1;
+                                                out.push_str(&format!("{pad}}}\n"));
+                                                self.vars = saved;
+                                                return;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 let Expr::Name(iter_var) = f.target.as_ref() else {
                     self.ok = false;
                     return;
                 };
+                // Native dict `.values()` iteration
+                if let Expr::Call(call) = f.iter.as_ref() {
+                    if let Expr::Attribute(attr) = call.func.as_ref() {
+                        if attr.attr.as_str() == "values" && call.arguments.args.is_empty() {
+                            if let Some((dc, dty)) = self.emit_expr(&attr.value) {
+                                if let Some(vty) = match dty {
+                                    NativeType::DictI64I64 | NativeType::DictStrI64 => {
+                                        Some(NativeType::I64)
+                                    }
+                                    NativeType::DictI64F64 | NativeType::DictStrF64 => {
+                                        Some(NativeType::F64)
+                                    }
+                                    _ => None,
+                                } {
+                                    let vn = cpp_ident(iter_var.id.as_str());
+                                    let saved = self.vars.clone();
+                                    self.vars.insert(iter_var.id.to_string(), vty);
+                                    out.push_str(&format!(
+                                        "{pad}for (const auto& [_dk_{vn}, {vn}] : ({dc})) {{\n"
+                                    ));
+                                    self.loop_depth += 1;
+                                    for s in &f.body {
+                                        self.emit_stmt(s, indent + 1, out);
+                                    }
+                                    self.loop_depth -= 1;
+                                    out.push_str(&format!("{pad}}}\n"));
+                                    self.vars = saved;
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
                 // Direct buffer/struct-slice iteration: `for x in arr:`
                 let is_range_call = matches!(
                     f.iter.as_ref(),
@@ -1251,6 +1723,28 @@ impl<'a> FnCppEmitter<'a> {
                         self.ok = false;
                         return;
                     };
+                    if let Some(kty) = match arr_ty {
+                        NativeType::DictI64I64 | NativeType::DictI64F64 => Some(NativeType::I64),
+                        NativeType::DictStrI64 | NativeType::DictStrF64 => {
+                            Some(NativeType::OwnedStr)
+                        }
+                        _ => None,
+                    } {
+                        let kn = cpp_ident(iter_var.id.as_str());
+                        let saved = self.vars.clone();
+                        self.vars.insert(iter_var.id.to_string(), kty);
+                        out.push_str(&format!(
+                            "{pad}for (const auto& [{kn}, _dv_{kn}] : ({arr_code})) {{\n"
+                        ));
+                        self.loop_depth += 1;
+                        for s in &f.body {
+                            self.emit_stmt(s, indent + 1, out);
+                        }
+                        self.loop_depth -= 1;
+                        out.push_str(&format!("{pad}}}\n"));
+                        self.vars = saved;
+                        return;
+                    }
                     let elem_ty = match arr_ty {
                         NativeType::SliceU8
                         | NativeType::VecU8
@@ -1645,6 +2139,17 @@ impl<'a> FnCppEmitter<'a> {
                 if b.value { "true" } else { "false" }.to_string(),
                 NativeType::Bool,
             )),
+            Expr::StringLiteral(sl) => {
+                let s = sl.value.to_str();
+                if !s.is_ascii() {
+                    return None;
+                }
+                let lit = cpp_string_literal(s);
+                Some((
+                    format!("std::string({lit}, {})", s.len()),
+                    NativeType::OwnedStr,
+                ))
+            }
             Expr::Name(n) => {
                 let ty = self.vars.get(n.id.as_str())?.clone();
                 Some((cpp_ident(n.id.as_str()), ty))
@@ -1730,8 +2235,80 @@ impl<'a> FnCppEmitter<'a> {
                     }
                 };
                 if c.ops.len() == 1 {
-                    let (lc, _) = self.emit_expr(&c.operands[0])?;
-                    let (rc, _) = self.emit_expr(&c.operands[1])?;
+                    let (lc, lt) = self.emit_expr(&c.operands[0])?;
+                    let (rc, rt) = self.emit_expr(&c.operands[1])?;
+                    // Native `in` / `not in` for dict and str
+                    if matches!(c.ops[0], CmpOp::In | CmpOp::NotIn) {
+                        let neg = if c.ops[0] == CmpOp::NotIn { "!" } else { "" };
+                        match &rt {
+                            NativeType::DictI64I64 | NativeType::DictI64F64 => {
+                                return Some((
+                                    format!("({neg}(({rc}).find(static_cast<int64_t>({lc})) != ({rc}).end()))"),
+                                    NativeType::Bool,
+                                ));
+                            }
+                            NativeType::DictStrI64 | NativeType::DictStrF64 => {
+                                let lk = match lt {
+                                    NativeType::StrView => {
+                                        format!(
+                                            "std::string({lc}.data ? {lc}.data : \"\", {lc}.len)"
+                                        )
+                                    }
+                                    NativeType::OwnedStr => lc,
+                                    _ => return None,
+                                };
+                                return Some((
+                                    format!("({neg}(({rc}).find({lk}) != ({rc}).end()))"),
+                                    NativeType::Bool,
+                                ));
+                            }
+                            NativeType::OwnedStr | NativeType::StrView => {
+                                let ls = match lt {
+                                    NativeType::StrView => {
+                                        format!(
+                                            "std::string({lc}.data ? {lc}.data : \"\", {lc}.len)"
+                                        )
+                                    }
+                                    NativeType::OwnedStr => lc,
+                                    _ => return None,
+                                };
+                                let rs = match rt {
+                                    NativeType::StrView => {
+                                        format!(
+                                            "std::string({rc}.data ? {rc}.data : \"\", {rc}.len)"
+                                        )
+                                    }
+                                    NativeType::OwnedStr => rc,
+                                    _ => return None,
+                                };
+                                return Some((
+                                    format!("({neg}(({rs}).find({ls}) != std::string::npos))"),
+                                    NativeType::Bool,
+                                ));
+                            }
+                            _ => return None,
+                        }
+                    }
+                    // String == / != comparison between StrView and OwnedStr
+                    if matches!(c.ops[0], CmpOp::Eq | CmpOp::NotEq)
+                        && matches!(lt, NativeType::StrView | NativeType::OwnedStr)
+                        && matches!(rt, NativeType::StrView | NativeType::OwnedStr)
+                    {
+                        let op = op_str(c.ops[0])?;
+                        let ls = match lt {
+                            NativeType::StrView => {
+                                format!("std::string({lc}.data ? {lc}.data : \"\", {lc}.len)")
+                            }
+                            _ => lc,
+                        };
+                        let rs = match rt {
+                            NativeType::StrView => {
+                                format!("std::string({rc}.data ? {rc}.data : \"\", {rc}.len)")
+                            }
+                            _ => rc,
+                        };
+                        return Some((format!("(({ls}) {op} ({rs}))"), NativeType::Bool));
+                    }
                     let op = op_str(c.ops[0])?;
                     return Some((format!("(({lc}) {op} ({rc}))"), NativeType::Bool));
                 }
@@ -1875,10 +2452,95 @@ impl<'a> FnCppEmitter<'a> {
                         ))
                     }
                     NativeType::StrView => {
+                        if let Expr::Slice(sl) = s.slice.as_ref() {
+                            if sl.step.is_some() {
+                                return None;
+                            }
+                            let lo = if let Some(l) = &sl.lower {
+                                self.emit_expr(l)?.0
+                            } else {
+                                "int64_t(0)".to_string()
+                            };
+                            let hi = if let Some(u) = &sl.upper {
+                                self.emit_expr(u)?.0
+                            } else {
+                                format!("static_cast<int64_t>({vc}.len)")
+                            };
+                            return Some((
+                                format!(
+                                    "[&]() -> std::string {{ auto _s = ({vc}); int64_t _n = static_cast<int64_t>(_s.len); int64_t _a = ({lo}); int64_t _b = ({hi}); if (_a < 0) _a += _n; if (_b < 0) _b += _n; if (_a < 0) _a = 0; if (_b > _n) _b = _n; if (_b <= _a || !_s.data) return {{}}; return std::string(_s.data + _a, static_cast<size_t>(_b - _a)); }}()"
+                                ),
+                                NativeType::OwnedStr,
+                            ));
+                        }
                         let (ic, _) = self.emit_expr(&s.slice)?;
                         Some((
                             format!("static_cast<int64_t>(static_cast<unsigned char>(pys_load_elem({vc}.data, {vc}.len, ({ic}), {tv}, {line}, {col})))"),
                             NativeType::I64,
+                        ))
+                    }
+                    NativeType::OwnedStr => {
+                        if let Expr::Slice(sl) = s.slice.as_ref() {
+                            if sl.step.is_some() {
+                                return None;
+                            }
+                            let lo = if let Some(l) = &sl.lower {
+                                self.emit_expr(l)?.0
+                            } else {
+                                "int64_t(0)".to_string()
+                            };
+                            let hi = if let Some(u) = &sl.upper {
+                                self.emit_expr(u)?.0
+                            } else {
+                                format!("static_cast<int64_t>({vc}.size())")
+                            };
+                            return Some((
+                                format!(
+                                    "[&]() -> std::string {{ const auto& _s = ({vc}); int64_t _n = static_cast<int64_t>(_s.size()); int64_t _a = ({lo}); int64_t _b = ({hi}); if (_a < 0) _a += _n; if (_b < 0) _b += _n; if (_a < 0) _a = 0; if (_b > _n) _b = _n; if (_b <= _a) return {{}}; return _s.substr(static_cast<size_t>(_a), static_cast<size_t>(_b - _a)); }}()"
+                                ),
+                                NativeType::OwnedStr,
+                            ));
+                        }
+                        let (ic, _) = self.emit_expr(&s.slice)?;
+                        Some((
+                            format!("std::string(1, pys_load_elem({vc}.data(), {vc}.size(), ({ic}), {tv}, {line}, {col}))"),
+                            NativeType::OwnedStr,
+                        ))
+                    }
+                    NativeType::DictI64I64
+                    | NativeType::DictI64F64
+                    | NativeType::DictStrI64
+                    | NativeType::DictStrF64 => {
+                        let (kc, kt) = self.emit_expr(&s.slice)?;
+                        let key_expr = match (&vt, &kt) {
+                            (
+                                NativeType::DictStrI64 | NativeType::DictStrF64,
+                                NativeType::StrView,
+                            ) => {
+                                format!("std::string({kc}.data ? {kc}.data : \"\", {kc}.len)")
+                            }
+                            (
+                                NativeType::DictStrI64 | NativeType::DictStrF64,
+                                NativeType::OwnedStr,
+                            ) => kc,
+                            (
+                                NativeType::DictI64I64 | NativeType::DictI64F64,
+                                NativeType::I64 | NativeType::Bool,
+                            ) => {
+                                format!("static_cast<int64_t>({kc})")
+                            }
+                            _ => return None,
+                        };
+                        let val_nt = match vt {
+                            NativeType::DictI64F64 | NativeType::DictStrF64 => NativeType::F64,
+                            _ => NativeType::I64,
+                        };
+                        let val_ct = c_type_name(&val_nt);
+                        Some((
+                            format!(
+                                "[&]() -> {val_ct} {{ auto _it = ({vc}).find({key_expr}); if (_it == ({vc}).end()) {{ pys_set_trap({tv}, PYS_TRAP_KEY_ERR, {line}, {col}); return {val_ct}{{}}; }} return _it->second; }}()"
+                            ),
+                            val_nt,
                         ))
                     }
                     NativeType::Struct(shape) => {
@@ -1926,6 +2588,25 @@ impl<'a> FnCppEmitter<'a> {
                             }
                             _ => None,
                         };
+                    }
+                }
+                if let Some((vc, NativeType::NativeClassPtr(cls_name))) =
+                    self.emit_expr(&attr.value)
+                {
+                    if let Some(layout) = self.native_classes.get(&cls_name) {
+                        if let Some(f) = layout
+                            .fields
+                            .iter()
+                            .find(|f| f.name == attr.attr.as_str() && f.is_scalar)
+                        {
+                            let nt = match f.ty {
+                                PysType::Int => NativeType::I64,
+                                PysType::Float => NativeType::F64,
+                                PysType::Bool => NativeType::Bool,
+                                _ => return None,
+                            };
+                            return Some((format!("({vc}->{})", f.cname), nt));
+                        }
                     }
                 }
                 None
@@ -2082,6 +2763,87 @@ impl<'a> FnCppEmitter<'a> {
                             }
                         }
                     }
+                    // Native `str` & `dict[K, V]` methods
+                    let (recv_c, recv_t) = self.emit_expr(&attr.value)?;
+                    match (&recv_t, attr.attr.as_str()) {
+                        (
+                            NativeType::StrView | NativeType::OwnedStr,
+                            "startswith" | "endswith" | "find" | "count",
+                        ) if c.arguments.args.len() == 1 => {
+                            let (ac, at) = self.emit_expr(&c.arguments.args[0])?;
+                            let rs = match recv_t {
+                                NativeType::StrView => {
+                                    format!("std::string({recv_c}.data ? {recv_c}.data : \"\", {recv_c}.len)")
+                                }
+                                _ => recv_c,
+                            };
+                            let needle = match at {
+                                NativeType::StrView => {
+                                    format!("std::string({ac}.data ? {ac}.data : \"\", {ac}.len)")
+                                }
+                                NativeType::OwnedStr => ac,
+                                _ => return None,
+                            };
+                            return match attr.attr.as_str() {
+                                "startswith" => Some((
+                                    format!("[&]() -> bool {{ std::string _rs = ({rs}); std::string _nd = ({needle}); return _rs.size() >= _nd.size() && _rs.compare(0, _nd.size(), _nd) == 0; }}()"),
+                                    NativeType::Bool,
+                                )),
+                                "endswith" => Some((
+                                    format!("[&]() -> bool {{ std::string _rs = ({rs}); std::string _nd = ({needle}); return _rs.size() >= _nd.size() && _rs.compare(_rs.size() - _nd.size(), _nd.size(), _nd) == 0; }}()"),
+                                    NativeType::Bool,
+                                )),
+                                "find" => Some((
+                                    format!("[&]() -> int64_t {{ std::string _rs = ({rs}); std::string _nd = ({needle}); size_t _p = _rs.find(_nd); return _p == std::string::npos ? int64_t(-1) : static_cast<int64_t>(_p); }}()"),
+                                    NativeType::I64,
+                                )),
+                                "count" => Some((
+                                    format!("[&]() -> int64_t {{ std::string _rs = ({rs}); std::string _nd = ({needle}); if (_nd.empty()) return static_cast<int64_t>(_rs.size() + 1); int64_t _cnt = 0; size_t _pos = 0; while ((_pos = _rs.find(_nd, _pos)) != std::string::npos) {{ ++_cnt; _pos += _nd.size(); }} return _cnt; }}()"),
+                                    NativeType::I64,
+                                )),
+                                _ => unreachable!(),
+                            };
+                        }
+                        (
+                            NativeType::DictI64I64
+                            | NativeType::DictI64F64
+                            | NativeType::DictStrI64
+                            | NativeType::DictStrF64,
+                            "get",
+                        ) if c.arguments.args.len() == 2 => {
+                            let (kc, kt) = self.emit_expr(&c.arguments.args[0])?;
+                            let (dc, _) = self.emit_expr(&c.arguments.args[1])?;
+                            let key_expr = match (&recv_t, &kt) {
+                                (
+                                    NativeType::DictStrI64 | NativeType::DictStrF64,
+                                    NativeType::StrView,
+                                ) => {
+                                    format!("std::string({kc}.data ? {kc}.data : \"\", {kc}.len)")
+                                }
+                                (
+                                    NativeType::DictStrI64 | NativeType::DictStrF64,
+                                    NativeType::OwnedStr,
+                                ) => kc,
+                                (
+                                    NativeType::DictI64I64 | NativeType::DictI64F64,
+                                    NativeType::I64 | NativeType::Bool,
+                                ) => {
+                                    format!("static_cast<int64_t>({kc})")
+                                }
+                                _ => return None,
+                            };
+                            let val_nt = match recv_t {
+                                NativeType::DictI64F64 | NativeType::DictStrF64 => NativeType::F64,
+                                _ => NativeType::I64,
+                            };
+                            let val_ct = c_type_name(&val_nt);
+                            return Some((
+                                format!("[&]() -> {val_ct} {{ auto _it = ({recv_c}).find({key_expr}); return _it != ({recv_c}).end() ? _it->second : static_cast<{val_ct}>({dc}); }}()"),
+                                val_nt,
+                            ));
+                        }
+                        _ => {}
+                    }
                     return None;
                 }
                 let Expr::Name(fn_n) = c.func.as_ref() else {
@@ -2132,7 +2894,14 @@ impl<'a> FnCppEmitter<'a> {
                             Some((format!("static_cast<int64_t>({ac}.len)"), NativeType::I64))
                         } else if matches!(
                             at,
-                            NativeType::VecI64 | NativeType::VecF64 | NativeType::VecU8
+                            NativeType::VecI64
+                                | NativeType::VecF64
+                                | NativeType::VecU8
+                                | NativeType::OwnedStr
+                                | NativeType::DictI64I64
+                                | NativeType::DictI64F64
+                                | NativeType::DictStrI64
+                                | NativeType::DictStrF64
                         ) {
                             Some((
                                 format!("static_cast<int64_t>({ac}.size())"),
@@ -2140,6 +2909,28 @@ impl<'a> FnCppEmitter<'a> {
                             ))
                         } else {
                             None
+                        }
+                    }
+                    "chr" if c.arguments.args.len() == 1 => {
+                        let (ac, _) = self.emit_expr(&c.arguments.args[0])?;
+                        Some((
+                            format!("[&]() -> std::string {{ int64_t _c = static_cast<int64_t>({ac}); if (_c < 0 || _c > 127) {{ pys_set_trap({tv}, PYS_TRAP_OVERFLOW, {line}, {col}); return {{}}; }} return std::string(1, static_cast<char>(_c)); }}()"),
+                            NativeType::OwnedStr,
+                        ))
+                    }
+                    "str" if c.arguments.args.len() == 1 => {
+                        let (ac, at) = self.emit_expr(&c.arguments.args[0])?;
+                        match at {
+                            NativeType::I64 => Some((
+                                format!("std::to_string(static_cast<int64_t>({ac}))"),
+                                NativeType::OwnedStr,
+                            )),
+                            NativeType::OwnedStr => Some((ac, NativeType::OwnedStr)),
+                            NativeType::StrView => Some((
+                                format!("std::string({ac}.data ? {ac}.data : \"\", {ac}.len)"),
+                                NativeType::OwnedStr,
+                            )),
+                            _ => None,
                         }
                     }
                     "bytearray" if c.arguments.args.len() == 1 => {
@@ -2230,8 +3021,18 @@ impl<'a> FnCppEmitter<'a> {
                         }
                     }
                     "ord" if c.arguments.args.len() == 1 => {
-                        let (ac, _) = self.emit_expr(&c.arguments.args[0])?;
-                        Some((format!("static_cast<int64_t>({ac})"), NativeType::I64))
+                        let (ac, at) = self.emit_expr(&c.arguments.args[0])?;
+                        match at {
+                            NativeType::OwnedStr => Some((
+                                format!("[&]() -> int64_t {{ auto _s = ({ac}); if (_s.size() != 1) {{ pys_set_trap({tv}, PYS_TRAP_VALUE_ERR, {line}, {col}); return 0; }} return static_cast<int64_t>(static_cast<unsigned char>(_s[0])); }}()"),
+                                NativeType::I64,
+                            )),
+                            NativeType::StrView => Some((
+                                format!("[&]() -> int64_t {{ auto _s = ({ac}); if (_s.len != 1 || !_s.data) {{ pys_set_trap({tv}, PYS_TRAP_VALUE_ERR, {line}, {col}); return 0; }} return static_cast<int64_t>(static_cast<unsigned char>(_s.data[0])); }}()"),
+                                NativeType::I64,
+                            )),
+                            _ => Some((format!("static_cast<int64_t>({ac})"), NativeType::I64)),
+                        }
                     }
                     _ => None,
                 }
@@ -2298,6 +3099,24 @@ impl<'a> FnCppEmitter<'a> {
         col: u32,
     ) -> Option<(String, NativeType)> {
         let tv = self.trap_var;
+        if op == Operator::Add
+            && matches!(lt, NativeType::OwnedStr | NativeType::StrView)
+            && matches!(rt, NativeType::OwnedStr | NativeType::StrView)
+        {
+            let l = match lt {
+                NativeType::StrView => {
+                    format!("std::string({lc}.data ? {lc}.data : \"\", {lc}.len)")
+                }
+                _ => lc.to_string(),
+            };
+            let r = match rt {
+                NativeType::StrView => {
+                    format!("std::string({rc}.data ? {rc}.data : \"\", {rc}.len)")
+                }
+                _ => rc.to_string(),
+            };
+            return Some((format!("(({l}) + ({r}))"), NativeType::OwnedStr));
+        }
         let is_float = *lt == NativeType::F64 || *rt == NativeType::F64 || op == Operator::Div;
         if is_float {
             let l = format!("static_cast<double>({lc})");
@@ -2337,7 +3156,7 @@ impl<'a> FnCppEmitter<'a> {
     }
 }
 
-fn emit_cpython_fastcall_shim(
+pub(crate) fn emit_cpython_fastcall_shim(
     c_symbol: &str,
     params: &[NativeParam],
     ret_ty: &NativeType,
@@ -2351,8 +3170,14 @@ fn emit_cpython_fastcall_shim(
     });
     let has_owned = matches!(
         ret_ty,
-        NativeType::VecI64 | NativeType::VecF64 | NativeType::VecU8
+        NativeType::VecI64 | NativeType::VecF64 | NativeType::VecU8 | NativeType::OwnedStr
     );
+    let mut ref_classes: BTreeSet<String> = BTreeSet::new();
+    for p in params {
+        if let NativeType::NativeClassPtr(ref cname) = p.ty {
+            ref_classes.insert(cname.clone());
+        }
+    }
     let args_param = if params.is_empty() {
         "PyObject* const* /*args*/"
     } else {
@@ -2360,11 +3185,17 @@ fn emit_cpython_fastcall_shim(
     };
     let mut s = String::new();
     s.push_str("\n#ifdef SABIK_HAS_PYTHON_H\n");
+    for cname in &ref_classes {
+        let cid = cpp_ident(cname);
+        s.push_str(&format!(
+            "static PyTypeObject* _sabik_cls_type_{cid} = nullptr;\n"
+        ));
+    }
     if has_owned {
         let (owned_ty, free_fn) = match ret_ty {
             NativeType::VecI64 => ("PysOwnedI64", "pys_free_i64"),
             NativeType::VecF64 => ("PysOwnedF64", "pys_free_f64"),
-            NativeType::VecU8 => ("PysOwnedU8", "pys_free_u8"),
+            NativeType::VecU8 | NativeType::OwnedStr => ("PysOwnedU8", "pys_free_u8"),
             _ => unreachable!(),
         };
         s.push_str(&format!(
@@ -2428,6 +3259,47 @@ static PyObject* _sabik_fc_{c_symbol}(PyObject* /*self*/, {args_param}, Py_ssize
                     "    if (!PyBool_Check(args[{i}])) {{ Py_RETURN_NOTIMPLEMENTED; }}\n    bool _a_{i} = (args[{i}] == Py_True);\n"
                 ));
                 call_args.push(format!("_a_{i}"));
+            }
+            NativeType::StrView => {
+                s.push_str(&format!(
+                    "    if (!PyUnicode_CheckExact(args[{i}]) || !PyUnicode_IS_ASCII(args[{i}])) {{ Py_RETURN_NOTIMPLEMENTED; }}\n    Py_ssize_t _sl_len_{i} = 0;\n    const char* _sl_ptr_{i} = PyUnicode_AsUTF8AndSize(args[{i}], &_sl_len_{i});\n    if (!_sl_ptr_{i}) {{ PyErr_Clear(); Py_RETURN_NOTIMPLEMENTED; }}\n    PysStrView _sv_{i}{{_sl_ptr_{i}, static_cast<size_t>(_sl_len_{i})}};\n"
+                ));
+                call_args.push(format!("_sv_{i}"));
+            }
+            NativeType::DictI64I64
+            | NativeType::DictI64F64
+            | NativeType::DictStrI64
+            | NativeType::DictStrF64 => {
+                let d_ct = c_type_name(&p.ty);
+                let k_str = matches!(p.ty, NativeType::DictStrI64 | NativeType::DictStrF64);
+                let v_f64 = matches!(p.ty, NativeType::DictI64F64 | NativeType::DictStrF64);
+                s.push_str(&format!(
+                    "    if (!PyDict_CheckExact(args[{i}])) {{ Py_RETURN_NOTIMPLEMENTED; }}\n    {d_ct} _dc_{i};\n    _dc_{i}.reserve(static_cast<size_t>(PyDict_GET_SIZE(args[{i}])));\n    {{\n        PyObject* _dk = nullptr; PyObject* _dv = nullptr; Py_ssize_t _dpos = 0;\n        while (PyDict_Next(args[{i}], &_dpos, &_dk, &_dv)) {{\n"
+                ));
+                if k_str {
+                    s.push_str("            if (!PyUnicode_CheckExact(_dk) || !PyUnicode_IS_ASCII(_dk)) { Py_RETURN_NOTIMPLEMENTED; }\n            Py_ssize_t _dkl = 0;\n            const char* _dkp = PyUnicode_AsUTF8AndSize(_dk, &_dkl);\n            if (!_dkp) { PyErr_Clear(); Py_RETURN_NOTIMPLEMENTED; }\n            std::string _kv(_dkp, static_cast<size_t>(_dkl));\n");
+                } else {
+                    s.push_str("            if (!PyLong_CheckExact(_dk) && !PyBool_Check(_dk)) { Py_RETURN_NOTIMPLEMENTED; }\n            int _dkovf = 0;\n            long long _kv = PyLong_AsLongLongAndOverflow(_dk, &_dkovf);\n            if (_dkovf != 0 || PyErr_Occurred()) { PyErr_Clear(); Py_RETURN_NOTIMPLEMENTED; }\n");
+                }
+                if v_f64 {
+                    s.push_str("            if (!PyFloat_CheckExact(_dv) && !PyLong_CheckExact(_dv)) { Py_RETURN_NOTIMPLEMENTED; }\n            double _vv = PyFloat_AsDouble(_dv);\n            if (PyErr_Occurred()) { PyErr_Clear(); Py_RETURN_NOTIMPLEMENTED; }\n");
+                } else {
+                    s.push_str("            if (!PyLong_CheckExact(_dv) && !PyBool_Check(_dv)) { Py_RETURN_NOTIMPLEMENTED; }\n            int _dvovf = 0;\n            long long _vv = PyLong_AsLongLongAndOverflow(_dv, &_dvovf);\n            if (_dvovf != 0 || PyErr_Occurred()) { PyErr_Clear(); Py_RETURN_NOTIMPLEMENTED; }\n");
+                }
+                let k_push = if k_str {
+                    "std::move(_kv)"
+                } else {
+                    "static_cast<int64_t>(_kv)"
+                };
+                let v_push = if v_f64 {
+                    "_vv"
+                } else {
+                    "static_cast<int64_t>(_vv)"
+                };
+                s.push_str(&format!(
+                    "            _dc_{i}.emplace({k_push}, {v_push});\n        }}\n    }}\n"
+                ));
+                call_args.push(format!("_dc_{i}"));
             }
             NativeType::SliceU8 | NativeType::SliceI64 | NativeType::SliceF64 => {
                 let (kind_id, item_sz, slice_ty, elem_ty, kind_label) = match p.ty {
@@ -2519,6 +3391,13 @@ static PyObject* _sabik_fc_{c_symbol}(PyObject* /*self*/, {args_param}, Py_ssize
                     call_args.push(format!("_st_{i}"));
                 }
             }
+            NativeType::NativeClassPtr(ref cname) => {
+                let cid = cpp_ident(cname);
+                s.push_str(&format!(
+                    "    if (_sabik_cls_type_{cid} == nullptr || Py_TYPE(args[{i}]) != _sabik_cls_type_{cid}) {{ Py_RETURN_NOTIMPLEMENTED; }}\n    auto* _cls_{i} = reinterpret_cast<SabikObj_{cid}*>(args[{i}]);\n"
+                ));
+                call_args.push(format!("_cls_{i}"));
+            }
             _ => unreachable!(),
         }
     }
@@ -2542,6 +3421,7 @@ static PyObject* _sabik_fc_{c_symbol}(PyObject* /*self*/, {args_param}, Py_ssize
     if (_trap.status == 2) { PyErr_SetString(PyExc_ZeroDivisionError, "division by zero"); return nullptr; }
     if (_trap.status == 3) { PyErr_SetString(PyExc_IndexError, "index out of range"); return nullptr; }
     if (_trap.status == 4) { PyErr_SetString(PyExc_ValueError, "invalid value"); return nullptr; }
+    if (_trap.status == 5) { PyErr_SetString(PyExc_KeyError, "key not found"); return nullptr; }
 "#,
     );
     for (i, p) in params.iter().enumerate() {
@@ -2567,6 +3447,30 @@ static PyObject* _sabik_fc_{c_symbol}(PyObject* /*self*/, {args_param}, Py_ssize
         NativeType::VecU8 => {
             s.push_str("    if (_res.len == 0 || _res.data == nullptr) return PyBytes_FromStringAndSize(\"\", 0);\n");
             s.push_str("    return PyBytes_FromStringAndSize(reinterpret_cast<const char*>(_res.data), static_cast<Py_ssize_t>(_res.len));\n");
+        }
+        NativeType::OwnedStr => {
+            s.push_str("    if (_res.len == 0 || _res.data == nullptr) return PyUnicode_FromStringAndSize(\"\", 0);\n");
+            s.push_str("    return PyUnicode_FromStringAndSize(reinterpret_cast<const char*>(_res.data), static_cast<Py_ssize_t>(_res.len));\n");
+        }
+        NativeType::DictI64I64
+        | NativeType::DictI64F64
+        | NativeType::DictStrI64
+        | NativeType::DictStrF64 => {
+            let k_str = matches!(ret_ty, NativeType::DictStrI64 | NativeType::DictStrF64);
+            let v_f64 = matches!(ret_ty, NativeType::DictI64F64 | NativeType::DictStrF64);
+            let mk_k = if k_str {
+                "PyUnicode_FromStringAndSize(_kv.first.data(), static_cast<Py_ssize_t>(_kv.first.size()))"
+            } else {
+                "PyLong_FromLongLong(static_cast<long long>(_kv.first))"
+            };
+            let mk_v = if v_f64 {
+                "PyFloat_FromDouble(_kv.second)"
+            } else {
+                "PyLong_FromLongLong(static_cast<long long>(_kv.second))"
+            };
+            s.push_str(&format!(
+                "    PyObject* _od = PyDict_New();\n    if (!_od) return nullptr;\n    for (const auto& _kv : _res) {{\n        PyObject* _ko = {mk_k};\n        if (!_ko) {{ Py_DECREF(_od); return nullptr; }}\n        PyObject* _vo = {mk_v};\n        if (!_vo) {{ Py_DECREF(_ko); Py_DECREF(_od); return nullptr; }}\n        if (PyDict_SetItem(_od, _ko, _vo) < 0) {{ Py_DECREF(_ko); Py_DECREF(_vo); Py_DECREF(_od); return nullptr; }}\n        Py_DECREF(_ko); Py_DECREF(_vo);\n    }}\n    return _od;\n"
+            ));
         }
         NativeType::VecI64 => {
             s.push_str("    PyObject* _ol = PyList_New(static_cast<Py_ssize_t>(_res.len));\n    if (_ol == nullptr) return nullptr;\n    for (size_t _oi = 0; _oi < _res.len; ++_oi) {\n        PyObject* _ov = PyLong_FromLongLong(static_cast<long long>(_res.data[_oi]));\n        if (_ov == nullptr) { Py_DECREF(_ol); return nullptr; }\n        PyList_SET_ITEM(_ol, static_cast<Py_ssize_t>(_oi), _ov);\n    }\n    return _ol;\n");
@@ -2620,12 +3524,32 @@ static PyObject* _sabik_fc_{c_symbol}(PyObject* /*self*/, {args_param}, Py_ssize
         }
         _ => unreachable!(),
     }
+    s.push_str("}\n");
+    if !ref_classes.is_empty() {
+        s.push_str(&format!(
+            "\nstatic PyObject* _sabik_bind_types_{c_symbol}(PyObject* /*self*/, PyObject* globals_dict) {{\n    if (!PyDict_Check(globals_dict)) Py_RETURN_NONE;\n"
+        ));
+        for cname in &ref_classes {
+            let cid = cpp_ident(cname);
+            let key_lit = cpp_string_literal(&format!("_PYS_NATIVE_CLS_{cname}"));
+            s.push_str(&format!(
+                "    {{\n        PyObject* _to = PyDict_GetItemString(globals_dict, {key_lit});\n        if (_to != nullptr && PyType_Check(_to)) {{\n            auto* _tp = reinterpret_cast<PyTypeObject*>(_to);\n            if (_tp->tp_basicsize == static_cast<Py_ssize_t>(sizeof(SabikObj_{cid})) && _tp->tp_dictoffset == 0 && (_tp->tp_members != nullptr || (_tp->tp_base != nullptr && _tp->tp_base->tp_members != nullptr))) {{\n                _sabik_cls_type_{cid} = _tp;\n            }}\n        }}\n    }}\n"
+            ));
+        }
+        s.push_str("    Py_RETURN_NONE;\n}\n");
+    }
+    let bind_method_line = if !ref_classes.is_empty() {
+        format!(
+            "    {{\"bind_types\", _sabik_bind_types_{c_symbol}, METH_O, \"Bind exact PyTypeObject* pointers\"}},\n"
+        )
+    } else {
+        String::new()
+    };
     s.push_str(&format!(
-        r#"}}
-
+        r#"
 static PyMethodDef _sabik_methods_{c_symbol}[] = {{
     {{"call", reinterpret_cast<PyCFunction>(reinterpret_cast<void(*)()>(_sabik_fc_{c_symbol})), METH_FASTCALL, "Sabik fast native call"}},
-    {{nullptr, nullptr, 0, nullptr}}
+{bind_method_line}    {{nullptr, nullptr, 0, nullptr}}
 }};
 
 static struct PyModuleDef _sabik_mod_{c_symbol} = {{

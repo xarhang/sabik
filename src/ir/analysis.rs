@@ -14,6 +14,7 @@ use std::collections::{BTreeSet, HashMap};
 pub enum ExecTier {
     NativeSimdNogil,
     NativeScalar,
+    CompiledCapi,
     PythonZeroCost,
     PythonFallback,
 }
@@ -117,7 +118,21 @@ pub fn analyze_hir_regions(
                 PysType::I64Array | PysType::F64Array | PysType::Bytes => {
                     uses_buffer_or_struct = true;
                 }
+                PysType::Dict(k, v)
+                    if matches!(k.as_ref(), PysType::Int | PysType::Str)
+                        && matches!(v.as_ref(), PysType::Int | PysType::Float) =>
+                {
+                    uses_buffer_or_struct = true;
+                }
                 PysType::Object(shape) if shape.is_all_native_scalars() => {
+                    uses_buffer_or_struct = true;
+                }
+                PysType::Class(cname)
+                    if hir
+                        .classes
+                        .iter()
+                        .any(|c| &c.name == cname && !c.fields.is_empty()) =>
+                {
                     uses_buffer_or_struct = true;
                 }
                 PysType::List(inner) if matches!(inner.as_ref(), PysType::Object(sh) if sh.is_all_native_scalars()) =>
@@ -144,7 +159,17 @@ pub fn analyze_hir_regions(
 
         let ret_native = matches!(
             hf.sig.return_type,
-            PysType::Int | PysType::Float | PysType::Bool | PysType::NoneType | PysType::Bytes
+            PysType::Int
+                | PysType::Float
+                | PysType::Bool
+                | PysType::NoneType
+                | PysType::Str
+                | PysType::Bytes
+        ) || matches!(
+            &hf.sig.return_type,
+            PysType::Dict(k, v)
+                if matches!(k.as_ref(), PysType::Int | PysType::Str)
+                    && matches!(v.as_ref(), PysType::Int | PysType::Float)
         ) || matches!(
             &hf.sig.return_type,
             PysType::List(inner) if matches!(**inner, PysType::Int | PysType::Float)
@@ -161,37 +186,55 @@ pub fn analyze_hir_regions(
             [hf.start_byte.min(original_source.len())..hf.end_byte.min(original_source.len())];
         let region_sha256 = sha256_hex(body_slice.as_bytes())[..16].to_string();
 
+        let capi_fallback_ok = hf.has_loop
+            && !hf.name.starts_with("test_")
+            && ast_fn
+                .map(crate::codegen::capi_gen::is_capi_eligible)
+                .unwrap_or(false);
+
         let (tier, fallback) = if !is_pure {
-            (
-                ExecTier::PythonFallback,
-                Some(FallbackReason {
-                    line: hf.start_line,
-                    reason: format!("Non-pure side effects: [{}]", fn_effects.join(", ")),
-                    hint: "Extract pure compute loop into a @pure helper function to unlock C++20 SIMD.".to_string(),
-                }),
-            )
+            if capi_fallback_ok {
+                (ExecTier::CompiledCapi, None)
+            } else {
+                (
+                    ExecTier::PythonFallback,
+                    Some(FallbackReason {
+                        line: hf.start_line,
+                        reason: format!("Non-pure side effects: [{}]", fn_effects.join(", ")),
+                        hint: "Extract pure compute loop into a @pure helper function to unlock C++20 SIMD.".to_string(),
+                    }),
+                )
+            }
         } else if let Some((pname, pty)) = non_native_param {
-            (
-                ExecTier::PythonFallback,
-                Some(FallbackReason {
-                    line: hf.start_line,
-                    reason: format!("Parameter '{}' has dynamic/non-native type '{}'", pname, pty),
-                    hint: "Annotate with int/float/bool/str, i64_array/f64_array, or a scalar interface.".to_string(),
-                }),
-            )
+            if capi_fallback_ok {
+                (ExecTier::CompiledCapi, None)
+            } else {
+                (
+                    ExecTier::PythonFallback,
+                    Some(FallbackReason {
+                        line: hf.start_line,
+                        reason: format!("Parameter '{}' has dynamic/non-native type '{}'", pname, pty),
+                        hint: "Annotate with int/float/bool/str, i64_array/f64_array, or a scalar interface.".to_string(),
+                    }),
+                )
+            }
         } else if !ret_native {
-            (
-                ExecTier::PythonFallback,
-                Some(FallbackReason {
-                    line: hf.start_line,
-                    reason: format!(
-                        "Return type '{}' is not native-unboxable",
-                        hf.sig.return_type
-                    ),
-                    hint: "Return int/float/bool/None, bytes, list[int|float], tuple[...], or a scalar interface for C++20 lowering."
-                        .to_string(),
-                }),
-            )
+            if capi_fallback_ok {
+                (ExecTier::CompiledCapi, None)
+            } else {
+                (
+                    ExecTier::PythonFallback,
+                    Some(FallbackReason {
+                        line: hf.start_line,
+                        reason: format!(
+                            "Return type '{}' is not native-unboxable",
+                            hf.sig.return_type
+                        ),
+                        hint: "Return int/float/bool/None, str, bytes, list[int|float], dict[int|str, int|float], tuple[...], or a scalar interface for C++20 lowering."
+                            .to_string(),
+                    }),
+                )
+            }
         } else if !hf.has_loop {
             // Measured floor: ctypes FFI = 939ns vs Python call = 127ns -> keep loop-free scalar glue in zero-cost Python!
             (ExecTier::PythonZeroCost, None)

@@ -14,7 +14,7 @@ use crate::project::cache_db::{sha256_hex, IncrementalCache, ModuleCacheRecord};
 use crate::project::config::TargetCpu;
 use crate::project::scaffold::init_project;
 use crate::runtime::embedded_py::execute_embedded;
-use crate::runtime::executor::{execute_file, run_test_suite};
+use crate::runtime::executor::{execute_file_with_options, run_test_suite};
 use crate::runtime::pkg_manager::add_packages;
 use crate::runtime::sandbox::{execute_in_sandbox, SandboxPolicy};
 use crate::{LLMS_FULL_SPEC, LLMS_SPEC};
@@ -69,6 +69,9 @@ pub enum Commands {
         /// Execute in-process via embedded PyO3 CPython + `pys_native` shims + `.pys` import hook
         #[arg(long)]
         embedded: bool,
+        /// AOT-compile and hot-patch imported pure-Python 3rd-party packages
+        #[arg(long = "opt-deps")]
+        opt_deps: bool,
         /// Execute inside child-isolated Linux Landlock + Seccomp-BPF + env_clear sandbox
         #[arg(long)]
         sandbox: bool,
@@ -210,6 +213,14 @@ pub enum Commands {
         /// Run a single check pass and exit immediately (useful for CI/scripts)
         #[arg(long)]
         once: bool,
+    },
+    /// AOT-compile pure-Python 3rd-party packages into ~/.sabik/cache/pkg_aot/ for `sabik run --opt-deps`
+    OptimizeDeps {
+        /// Top-level package names to optimize (e.g. packaging jinja2 markdown_it)
+        packages: Vec<String>,
+        /// Output JSON summary report
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -518,6 +529,7 @@ pub fn run_cli() -> ExitCode {
             strict,
             embedded,
             sandbox,
+            opt_deps,
             allow_read,
             allow_write,
             allow_net,
@@ -539,7 +551,7 @@ pub fn run_cli() -> ExitCode {
             } else if embedded {
                 execute_embedded(&file, strict)
             } else {
-                execute_file(&file, &args, strict)
+                execute_file_with_options(&file, &args, strict, opt_deps)
             };
             match res {
                 Ok(out) => {
@@ -962,6 +974,42 @@ pub fn run_cli() -> ExitCode {
                 ExitCode::from(1)
             }
         },
+
+        Commands::OptimizeDeps { packages, json } => {
+            let cwd = std::path::Path::new(".");
+            let (_, cfg) = crate::project::config::discover_project(cwd);
+            match crate::runtime::pkg_aot::optimize_packages(cwd, &packages, cfg.target_cpu) {
+                Ok(rep) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&rep).unwrap_or_else(|_| "{}".to_string())
+                        );
+                    } else {
+                        println!(
+                            "Optimized {} package(s): {} scanned, {} compiled, {} cached, {} function(s) ready in {}",
+                            rep.packages.len(),
+                            rep.modules_scanned,
+                            rep.modules_compiled,
+                            rep.modules_cached,
+                            rep.functions_compiled,
+                            rep.cache_dir
+                        );
+                        if !rep.skipped.is_empty() {
+                            println!(
+                                "Skipped (stdlib/native/not found): {}",
+                                rep.skipped.join(", ")
+                            );
+                        }
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
 
         Commands::Build {
             file,

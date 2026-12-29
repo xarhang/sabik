@@ -1480,6 +1480,7 @@ fn resolve_inlay_hints(uri: &str, range: &Value, state: &LspState) -> Value {
         let badge = match f.tier {
             crate::ir::analysis::ExecTier::NativeSimdNogil => "⚡ native-simd",
             crate::ir::analysis::ExecTier::NativeScalar => "⚡ native-scalar",
+            crate::ir::analysis::ExecTier::CompiledCapi => "⚡ capi-compiled",
             crate::ir::analysis::ExecTier::PythonZeroCost => "🐍 zero-cost-py",
             crate::ir::analysis::ExecTier::PythonFallback => "🐍 python",
         };

@@ -1,6 +1,27 @@
 use crate::frontend::types::ObjectShape;
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RegionKind {
+    #[default]
+    PureFunction,
+    CapiFunction,
+    TopLoop {
+        start_line: usize,
+        end_line: usize,
+        indent: String,
+        inputs: Vec<String>,
+        outputs: Vec<String>,
+    },
+    NativeClass {
+        class_name: String,
+        end_line: usize,
+        compiled_methods: Vec<String>,
+        uncompiled_methods: Vec<String>,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NativeType {
     I64,
@@ -8,6 +29,7 @@ pub enum NativeType {
     Bool,
     Void,
     StrView,
+    OwnedStr,
     SliceU8,
     SliceI64,
     SliceF64,
@@ -16,10 +38,15 @@ pub enum NativeType {
     VecI64,
     VecF64,
     VecU8,
+    DictI64I64,
+    DictI64F64,
+    DictStrI64,
+    DictStrF64,
     Tuple(Vec<NativeType>),
     Struct(ObjectShape),
     StructVal(ObjectShape),
     SliceStruct(ObjectShape),
+    NativeClassPtr(String),
 }
 
 pub fn tuple_c_tag(elems: &[NativeType]) -> String {
@@ -51,6 +78,10 @@ pub struct NativeFuncSpec {
     pub ret: NativeType,
     pub region_sha256: String,
     pub fast_math: bool,
+    #[serde(default)]
+    pub kind: RegionKind,
+    #[serde(default)]
+    pub requires_python_h: bool,
 }
 
 /// Headerless C++20 runtime preamble (ZERO `<Python.h>` dependency!).
@@ -73,6 +104,8 @@ pub const CPP_PREAMBLE: &str = r#"#ifdef SABIK_HAS_PYTHON_H
 #include <atomic>
 #include <thread>
 #include <vector>
+#include <string>
+#include <unordered_map>
 #include <algorithm>
 
 extern "C" {
@@ -81,7 +114,8 @@ enum PysTrapStatus : int32_t {
     PYS_TRAP_OVERFLOW = 1,
     PYS_TRAP_ZERO_DIV = 2,
     PYS_TRAP_INDEX_OOB = 3,
-    PYS_TRAP_VALUE_ERR = 4
+    PYS_TRAP_VALUE_ERR = 4,
+    PYS_TRAP_KEY_ERR = 5
 };
 
 struct PysTrapInfo {
