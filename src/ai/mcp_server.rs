@@ -23,7 +23,7 @@ fn sanitize_virtual_rel_path(rel: &str) -> Option<PathBuf> {
         match comp {
             Component::Normal(seg) => {
                 let s = seg.to_str()?;
-                if s.is_empty() || s.contains('\\') || s.contains("..") && s == ".." {
+                if s.is_empty() || s.contains('\\') || s.chars().all(|c| c == '.') {
                     return None;
                 }
                 out.push(seg);

@@ -179,6 +179,7 @@ fn mcp_batch_rejects_nested_dotdot_traversal_and_bounded_line_reader() {
     for bad_path in [
         "../escape.pys",
         "sub/../../escape.pys",
+        "....//....//tmp/sabik_pwn.pys",
         "/etc/passwd",
         "\\windows\\system32\\cmd.exe",
         "ok\0bad.pys",
@@ -205,32 +206,6 @@ fn mcp_batch_rejects_nested_dotdot_traversal_and_bounded_line_reader() {
             "expected traversal rejection for {bad_path:?}, got: {parsed}"
         );
     }
-
-    // Old `.replace("..", "")` turned "....//....//tmp/sabik_pwn.pys" into "//tmp/sabik_pwn.pys"
-    // outside stage_dir. Verify it now stays strictly inside the isolated temp stage directory.
-    let nested_resp = handle_mcp_request(&json!({
-        "jsonrpc": "2.0",
-        "id": 2,
-        "method": "tools/call",
-        "params": {
-            "name": "sabik_check_virtual_batch",
-            "arguments": {
-                "files": [{"path": "....//....//tmp/sabik_pwn.pys", "source": "x: int = 1\n"}]
-            }
-        }
-    }))
-    .unwrap();
-    let nested_text = nested_resp["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap();
-    let nested_parsed: serde_json::Value = serde_json::from_str(nested_text).unwrap();
-    let staged_file = nested_parsed["results"][0]["explain"]["file"]
-        .as_str()
-        .unwrap_or("");
-    assert!(
-        staged_file.contains("sabik_mcp_batch_"),
-        "expected staged file to remain inside stage dir, got: {staged_file}"
-    );
     assert!(!std::path::Path::new("/tmp/sabik_pwn.pys").exists());
 
     // Bounded MCP line reader: rejects oversized line, drains through `\n`, and keeps reading next valid line.
@@ -314,10 +289,18 @@ except ImportError:
     );
     for tag in ["os_popen", "os_kill"] {
         assert!(
-            stdout
-                .lines()
-                .any(|l| l.starts_with(&format!("BLOCKED {tag} ")) && l.contains("E011")),
-            "expected E011 for {tag}:\n{stdout}"
+            stdout.lines().any(|l| {
+                if !l.starts_with(&format!("BLOCKED {tag} ")) {
+                    return false;
+                }
+                if l.contains("E011") {
+                    return true;
+                }
+                // On Windows, `env_clear()` scrubs %ComSpec% and %SystemRoot%, so `os.popen`
+                // fails even earlier before reaching `subprocess.Popen`.
+                cfg!(windows) && tag == "os_popen" && l.contains("shell not found")
+            }),
+            "expected sandbox block for {tag}:\n{stdout}"
         );
     }
     #[cfg(target_os = "linux")]
