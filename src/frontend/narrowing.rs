@@ -1,5 +1,6 @@
-use crate::frontend::types::{PysType, TypeEnv};
-use ruff_python_ast::{BoolOp, CmpOp, Expr, UnaryOp};
+use crate::frontend::types::{LiteralValue, PysType, TypeEnv};
+use ruff_python_ast::{BoolOp, CmpOp, Expr, Number, UnaryOp};
+use std::collections::{HashMap, HashSet};
 
 /// Flow-sensitive narrowing facts extracted from a boolean condition expression.
 #[derive(Debug, Default, Clone)]
@@ -60,6 +61,75 @@ fn target_key(e: &Expr) -> Option<String> {
     }
 }
 
+fn small_nonneg_int(e: &Expr) -> Option<usize> {
+    if let Expr::NumberLiteral(nl) = e {
+        if let Number::Int(i) = &nl.value {
+            if let Some(v) = i.as_i64() {
+                if (0..=8).contains(&v) {
+                    return Some(v as usize);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn literal_value(e: &Expr) -> Option<LiteralValue> {
+    match e {
+        Expr::StringLiteral(s) => Some(LiteralValue::Str(s.value.to_str().to_string())),
+        Expr::BooleanLiteral(b) => Some(LiteralValue::Bool(b.value)),
+        Expr::NumberLiteral(n) => match &n.value {
+            Number::Int(i) => i.as_i64().map(LiteralValue::Int),
+            _ => None,
+        },
+        Expr::UnaryOp(u) if u.op == UnaryOp::USub => {
+            if let Expr::NumberLiteral(n) = u.operand.as_ref() {
+                if let Number::Int(i) = &n.value {
+                    return i
+                        .as_i64()
+                        .and_then(|v| v.checked_neg())
+                        .map(LiteralValue::Int);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn tuple_index_target(e: &Expr) -> Option<(String, usize)> {
+    let Expr::Subscript(s) = e else {
+        return None;
+    };
+    let Expr::Name(n) = s.value.as_ref() else {
+        return None;
+    };
+    let idx = small_nonneg_int(&s.slice)?;
+    Some((n.id.to_string(), idx))
+}
+
+fn resolve_isinstance_type_arg(e: &Expr, env: &TypeEnv) -> Option<PysType> {
+    match e {
+        Expr::Name(tn) => Some(resolve_builtin_type_name(tn.id.as_str(), env)),
+        Expr::Tuple(tup) => {
+            let parts: Vec<PysType> = tup
+                .elts
+                .iter()
+                .filter_map(|el| match el {
+                    Expr::Name(tn) => Some(resolve_builtin_type_name(tn.id.as_str(), env)),
+                    _ => None,
+                })
+                .collect();
+            if parts.is_empty() {
+                None
+            } else {
+                Some(PysType::union(parts))
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Extract positive (`when_true`) and negative (`when_false`) narrowings from a condition expression.
 /// Supports:
 /// - `x is not None` / `x is None`
@@ -80,9 +150,121 @@ pub fn extract_narrowing(expr: &Expr, env: &TypeEnv) -> NarrowingFacts {
             let mut out = NarrowingFacts::default();
             match b.op {
                 BoolOp::And => {
+                    let mut tuple_vars: HashSet<String> = HashSet::new();
+                    let mut tuple_lens: HashMap<String, usize> = HashMap::new();
+                    let mut tuple_elem_tys: HashMap<(String, usize), PysType> = HashMap::new();
+
                     for v in &b.values {
                         let sub = extract_narrowing(v, env);
+                        for (vn, vt) in &sub.when_true {
+                            if matches!(vt, PysType::Tuple(_) | PysType::VarTuple(_)) {
+                                tuple_vars.insert(vn.clone());
+                            }
+                        }
                         out.when_true.extend(sub.when_true);
+
+                        match v {
+                            Expr::Compare(c) if c.ops.len() == 1 && c.operands.len() == 2 => {
+                                let (lhs, rhs) = (&c.operands[0], &c.operands[1]);
+                                match c.ops[0] {
+                                    CmpOp::Eq => {
+                                        let len_fact = match (lhs, rhs) {
+                                            (Expr::Call(fc), k)
+                                                if matches!(fc.func.as_ref(), Expr::Name(n) if n.id.as_str() == "len")
+                                                    && fc.arguments.args.len() == 1 =>
+                                            {
+                                                if let (Expr::Name(vn), Some(len_k)) =
+                                                    (&fc.arguments.args[0], small_nonneg_int(k))
+                                                {
+                                                    Some((vn.id.to_string(), len_k))
+                                                } else {
+                                                    None
+                                                }
+                                            }
+                                            (k, Expr::Call(fc))
+                                                if matches!(fc.func.as_ref(), Expr::Name(n) if n.id.as_str() == "len")
+                                                    && fc.arguments.args.len() == 1 =>
+                                            {
+                                                if let (Expr::Name(vn), Some(len_k)) =
+                                                    (&fc.arguments.args[0], small_nonneg_int(k))
+                                                {
+                                                    Some((vn.id.to_string(), len_k))
+                                                } else {
+                                                    None
+                                                }
+                                            }
+                                            _ => None,
+                                        };
+                                        if let Some((vn, len_k)) = len_fact {
+                                            tuple_lens.insert(vn, len_k);
+                                        } else if let (Some(target), Some(lit)) =
+                                            (tuple_index_target(lhs), literal_value(rhs))
+                                        {
+                                            tuple_elem_tys
+                                                .insert(target, PysType::Literal(vec![lit]));
+                                        } else if let (Some(lit), Some(target)) =
+                                            (literal_value(lhs), tuple_index_target(rhs))
+                                        {
+                                            tuple_elem_tys
+                                                .insert(target, PysType::Literal(vec![lit]));
+                                        }
+                                    }
+                                    CmpOp::In => {
+                                        if let Some(target) = tuple_index_target(lhs) {
+                                            let elts: Option<&[Expr]> = match rhs {
+                                                Expr::Tuple(t) => Some(&t.elts),
+                                                Expr::List(l) => Some(&l.elts),
+                                                Expr::Set(s) => Some(&s.elts),
+                                                _ => None,
+                                            };
+                                            if let Some(elts) = elts {
+                                                let lits: Option<Vec<LiteralValue>> =
+                                                    elts.iter().map(literal_value).collect();
+                                                if let Some(vals) = lits {
+                                                    if !vals.is_empty() {
+                                                        tuple_elem_tys
+                                                            .insert(target, PysType::Literal(vals));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            Expr::Call(c)
+                                if matches!(c.func.as_ref(), Expr::Name(n) if n.id.as_str() == "isinstance")
+                                    && c.arguments.args.len() == 2 =>
+                            {
+                                if let Some(target) = tuple_index_target(&c.arguments.args[0]) {
+                                    if let Some(ty) =
+                                        resolve_isinstance_type_arg(&c.arguments.args[1], env)
+                                    {
+                                        tuple_elem_tys.insert(target, ty);
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+
+                    for (vname, len_k) in tuple_lens {
+                        let known_tuple = tuple_vars.contains(&vname)
+                            || env.lookup(&vname).is_some_and(|b| {
+                                matches!(b.ty, PysType::Tuple(_) | PysType::VarTuple(_))
+                            });
+                        if known_tuple {
+                            let elems: Vec<PysType> = (0..len_k)
+                                .map(|idx| {
+                                    tuple_elem_tys
+                                        .get(&(vname.clone(), idx))
+                                        .cloned()
+                                        .unwrap_or(PysType::Any)
+                                })
+                                .collect();
+                            out.when_true.retain(|(k, _)| k != &vname);
+                            out.when_true.push((vname, PysType::Tuple(elems)));
+                        }
                     }
                 }
                 BoolOp::Or => {

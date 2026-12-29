@@ -388,6 +388,11 @@ impl PysType {
                 elems.iter().all(|e| e.is_assignable_to(b))
             }
             (PysType::Str, PysType::Sequence(b)) => PysType::Str.is_assignable_to(b),
+            (PysType::Literal(vals), PysType::Sequence(b))
+                if !vals.is_empty() && vals.iter().all(|v| matches!(v, LiteralValue::Str(_))) =>
+            {
+                PysType::Str.is_assignable_to(b)
+            }
             (PysType::Bytes, PysType::Sequence(b)) | (PysType::I64Array, PysType::Sequence(b)) => {
                 PysType::Int.is_assignable_to(b)
             }
@@ -848,20 +853,32 @@ impl TypeEnv {
         }
     }
 
-    /// Check assignability taking `StrEnum` / `IntEnum`, class inheritance, and nested containers into account.
+    /// Check assignability taking `StrEnum` / `IntEnum`, class inheritance, nested containers,
+    /// and coinductive recursive type aliases into account.
     pub fn is_assignable(&self, actual: &PysType, expected: &PysType) -> bool {
         let mut seen = std::collections::HashSet::new();
         self.is_assignable_inner(actual, expected, &mut seen, 0)
+    }
+
+    fn coinductive_lhs_key(ty: &PysType) -> String {
+        match ty {
+            PysType::Str => "str".to_string(),
+            PysType::Literal(vals) if vals.iter().all(|v| matches!(v, LiteralValue::Str(_))) => {
+                "str".to_string()
+            }
+            PysType::Class(c) => format!("cls:{c}"),
+            other => other.canonical_python_annotation(),
+        }
     }
 
     fn is_assignable_inner(
         &self,
         actual: &PysType,
         expected: &PysType,
-        seen: &mut std::collections::HashSet<String>,
+        seen: &mut std::collections::HashSet<(String, String)>,
         depth: usize,
     ) -> bool {
-        if depth > 6 {
+        if depth > 12 {
             return true;
         }
         if actual.is_assignable_to(expected) {
@@ -879,23 +896,27 @@ impl TypeEnv {
                 }
             }
             if let Some(al) = self.type_aliases.get(name) {
-                if seen.insert(format!("e:{name}")) {
-                    let ok = self.is_assignable_inner(actual, al, seen, depth + 1);
-                    seen.remove(&format!("e:{name}"));
-                    if ok {
-                        return true;
-                    }
+                let pair = (Self::coinductive_lhs_key(actual), format!("e:{name}"));
+                if !seen.insert(pair.clone()) {
+                    return true;
+                }
+                let ok = self.is_assignable_inner(actual, al, seen, depth + 1);
+                seen.remove(&pair);
+                if ok {
+                    return true;
                 }
             }
         }
         if let PysType::Class(name) = actual {
             if let Some(al) = self.type_aliases.get(name) {
-                if seen.insert(format!("a:{name}")) {
-                    let ok = self.is_assignable_inner(al, expected, seen, depth + 1);
-                    seen.remove(&format!("a:{name}"));
-                    if ok {
-                        return true;
-                    }
+                let pair = (format!("a:{name}"), expected.canonical_python_annotation());
+                if !seen.insert(pair.clone()) {
+                    return true;
+                }
+                let ok = self.is_assignable_inner(al, expected, seen, depth + 1);
+                seen.remove(&pair);
+                if ok {
+                    return true;
                 }
             }
             if let Some(val_ty) = self.enums.get(name) {
@@ -933,6 +954,11 @@ impl TypeEnv {
                 .iter()
                 .all(|e| self.is_assignable_inner(e, b, seen, depth + 1)),
             (PysType::Str, PysType::Sequence(b)) => {
+                self.is_assignable_inner(&PysType::Str, b, seen, depth + 1)
+            }
+            (PysType::Literal(vals), PysType::Sequence(b))
+                if !vals.is_empty() && vals.iter().all(|v| matches!(v, LiteralValue::Str(_))) =>
+            {
                 self.is_assignable_inner(&PysType::Str, b, seen, depth + 1)
             }
             (PysType::Bytes, PysType::Sequence(b)) | (PysType::I64Array, PysType::Sequence(b)) => {

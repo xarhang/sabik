@@ -828,3 +828,130 @@ def call_union_mode(m: Union[Literal["r"], Literal["rb"]]) -> Union[str, bytes]:
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn round5_coinductive_recursive_aliases_and_tuple_narrowing() {
+    let dir = temp_dir("round5_coinductive");
+
+    // 1. Positive: recursive MarkerList <: MarkerAtom + tuple-length/index narrowing
+    let pos_src = r#"from typing import List, Literal, Sequence, Tuple, Union
+
+class Var:
+    pass
+
+class Op:
+    pass
+
+MarkerLogical = Literal["and", "or"]
+MarkerItem = Tuple[Var, Op, Var]
+MarkerAtom = Union[MarkerItem, Sequence["MarkerAtom"]]
+MarkerList = List[Union["MarkerList", MarkerAtom, MarkerLogical]]
+
+def take_atom(a: MarkerAtom) -> MarkerAtom:
+    return a
+
+def use_marker_list(ml: MarkerList) -> MarkerAtom:
+    return take_atom(ml)
+
+def validate_pre(value: object, /) -> tuple[Literal["a", "b", "rc"], int] | None:
+    if value is None:
+        return value
+    if (
+        isinstance(value, tuple)
+        and len(value) == 2
+        and value[0] in ("a", "b", "rc")
+        and isinstance(value[1], int)
+        and value[1] >= 0
+    ):
+        return value
+    return None
+
+def validate_exact_lit(value: object) -> tuple[Literal["post"], int] | None:
+    if (
+        isinstance(value, tuple)
+        and len(value) == 2
+        and value[0] == "post"
+        and isinstance(value[1], int)
+    ):
+        return value
+    return None
+"#;
+    let pos_file = dir.join("round5_pos.py");
+    std::fs::write(&pos_file, pos_src).unwrap();
+    let r_pos = compile_source(&pos_file, pos_src, true);
+    assert!(
+        r_pos.diagnostics.is_empty(),
+        "expected zero strict errors in round5_pos.py, got:\n{:#?}",
+        r_pos.diagnostics
+    );
+
+    // 2. Negative soundness tests: every invalid case MUST fail with E001
+    let neg_cases = [
+        (
+            "int_not_marker_atom.py",
+            r#"from typing import Sequence, Tuple, Union
+MarkerItem = Tuple[str, str, str]
+MarkerAtom = Union[MarkerItem, Sequence["MarkerAtom"]]
+def f(x: int) -> MarkerAtom:
+    return x
+"#,
+        ),
+        (
+            "list_int_not_marker_atom.py",
+            r#"from typing import Sequence, Tuple, Union
+MarkerItem = Tuple[str, str, str]
+MarkerAtom = Union[MarkerItem, Sequence["MarkerAtom"]]
+def f(x: list[int]) -> MarkerAtom:
+    return x
+"#,
+        ),
+        (
+            "wrong_tuple_elem_type.py",
+            r#"from typing import Literal
+def f(v: object) -> tuple[Literal["a", "b", "rc"], int] | None:
+    if isinstance(v, tuple) and len(v) == 2 and v[0] in ("a", "b", "rc") and isinstance(v[1], str):
+        return v
+    return None
+"#,
+        ),
+        (
+            "wrong_tuple_len.py",
+            r#"from typing import Literal
+def f(v: object) -> tuple[Literal["a", "b", "rc"], int] | None:
+    if isinstance(v, tuple) and len(v) == 3 and v[0] in ("a", "b", "rc") and isinstance(v[1], int):
+        return v
+    return None
+"#,
+        ),
+        (
+            "wrong_tuple_literal.py",
+            r#"from typing import Literal
+def f(v: object) -> tuple[Literal["a", "b", "rc"], int] | None:
+    if isinstance(v, tuple) and len(v) == 2 and v[0] in ("a", "b", "x") and isinstance(v[1], int):
+        return v
+    return None
+"#,
+        ),
+        (
+            "missing_isinstance_tuple.py",
+            r#"from typing import Literal
+def f(v: object) -> tuple[Literal["a", "b", "rc"], int] | None:
+    if len(v) == 2 and v[0] in ("a", "b", "rc") and isinstance(v[1], int):
+        return v
+    return None
+"#,
+        ),
+    ];
+
+    for (fname, src) in neg_cases {
+        let p = dir.join(fname);
+        std::fs::write(&p, src).unwrap();
+        let r = compile_source(&p, src, true);
+        assert!(
+            !r.diagnostics.is_empty(),
+            "expected strict error for negative soundness case {fname}, got none"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

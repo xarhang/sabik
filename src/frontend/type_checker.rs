@@ -2926,6 +2926,9 @@ impl<'a> TypeChecker<'a> {
     }
 
     fn check_assignable_reason(&self, actual: &PysType, expected: &PysType) -> Result<(), String> {
+        if self.env.is_assignable(actual, expected) {
+            return Ok(());
+        }
         let act_res = self.resolve_imported_type(actual);
         let exp_res = self.resolve_imported_type(expected);
         let actual = &act_res;

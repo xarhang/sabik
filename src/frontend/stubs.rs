@@ -358,6 +358,7 @@ impl StubLoader {
                 let mut resolved_cur = BTreeMap::new();
                 for (k, v) in &cur.type_aliases {
                     let mut seen = HashSet::new();
+                    seen.insert(k.clone());
                     let rv = resolve_intra_stub_type(v, &ifaces, &protos, &aliases, &mut seen);
                     resolved_cur.insert(k.clone(), rv);
                 }
@@ -427,8 +428,9 @@ impl StubLoader {
         for (k, v) in &stub.type_aliases {
             aliases.insert(k.clone(), v.clone());
         }
-        for v in stub.type_aliases.values_mut() {
+        for (k, v) in stub.type_aliases.iter_mut() {
             let mut seen = HashSet::new();
+            seen.insert(k.clone());
             *v = resolve_intra_stub_type(v, &ifaces, &protos, &aliases, &mut seen);
         }
         for (k, v) in &stub.type_aliases {
