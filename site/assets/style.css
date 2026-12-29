@@ -1066,6 +1066,11 @@ td.num, th.num { text-align: right; font-family: var(--mono); }
   color: var(--accent);
   text-decoration: none;
 }
+.toc-link.current {
+  color: var(--accent);
+  font-weight: 600;
+  background: var(--accent-soft);
+}
 
 .docs-main {
   min-width: 0;

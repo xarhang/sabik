@@ -388,13 +388,52 @@
     if (docsMenuToggle) docsMenuToggle.focus({ preventScroll: true });
   }
 
+  let currentSecId = "";
+  let currentSubId = null;
+
+  function keepVisibleInContainer(container, el) {
+    if (!container || !el || container.scrollHeight <= container.clientHeight) return;
+    const cRect = container.getBoundingClientRect();
+    const eRect = el.getBoundingClientRect();
+    const pad = 12;
+    if (eRect.top < cRect.top + pad) {
+      container.scrollTop -= cRect.top + pad - eRect.top;
+    } else if (eRect.bottom > cRect.bottom - pad) {
+      container.scrollTop += eRect.bottom - (cRect.bottom - pad);
+    }
+  }
+
+  function setActiveSubHeading(subId) {
+    if (!tocWrap || currentSubId === subId) return;
+    currentSubId = subId;
+    const links = Array.from(tocWrap.querySelectorAll(".toc-link"));
+    let activeEl = null;
+    links.forEach((a) => {
+      const isCur = Boolean(subId) && a.getAttribute("href") === "#" + subId;
+      a.classList.toggle("current", isCur);
+      if (isCur) activeEl = a;
+    });
+    if (activeEl) {
+      keepVisibleInContainer(tocWrap, activeEl);
+      if (window.innerWidth >= 821) {
+        keepVisibleInContainer(docsMenu, activeEl);
+      }
+    }
+  }
+
   function updateInlineToc(activeSecId) {
     if (!tocWrap || navItems.length === 0) return;
+    if (currentSecId === activeSecId) return;
+    currentSecId = activeSecId;
+    currentSubId = null;
     const activeLink = navItems.find((a) => a.getAttribute("href") === "#" + activeSecId);
     const activeSec = document.getElementById(activeSecId);
     if (!activeLink || !activeSec) {
       tocWrap.hidden = true;
       return;
+    }
+    if (window.innerWidth >= 821) {
+      keepVisibleInContainer(docsMenu, activeLink);
     }
     const subHeadings = Array.from(activeSec.querySelectorAll("h3[id]"));
     if (subHeadings.length === 0) {
@@ -408,6 +447,9 @@
       a.className = "toc-link";
       a.href = "#" + h.id;
       a.textContent = h.textContent.trim();
+      a.addEventListener("click", () => {
+        setActiveSubHeading(h.id);
+      });
       tocWrap.appendChild(a);
     });
     activeLink.insertAdjacentElement("afterend", tocWrap);
@@ -422,6 +464,7 @@
         if (id) {
           navItems.forEach((item) => item.classList.toggle("active", item === a));
           updateInlineToc(id);
+          setActiveSubHeading(null);
         }
       });
     });
@@ -557,22 +600,63 @@
     });
   }
 
-  if (docsSections.length > 0 && navItems.length > 0 && "IntersectionObserver" in window) {
-    const spy = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (entry.isIntersecting) {
-            const id = entry.target.id;
-            navItems.forEach((a) =>
-              a.classList.toggle("active", a.getAttribute("href") === "#" + id)
-            );
-            updateInlineToc(id);
+  if (docsSections.length > 0 && navItems.length > 0) {
+    const threshold = 115;
+    let spyTick = false;
+
+    function syncScrollSpy() {
+      spyTick = false;
+      const visible = docsSections.filter((sec) => sec.style.display !== "none");
+      if (visible.length === 0) return;
+
+      const atBottom =
+        window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 8;
+      let activeSec = visible[0];
+      if (atBottom) {
+        activeSec = visible[visible.length - 1];
+      } else {
+        for (const sec of visible) {
+          if (sec.getBoundingClientRect().top <= threshold) {
+            activeSec = sec;
+          } else {
+            break;
           }
-        });
-      },
-      { rootMargin: "-20% 0px -65% 0px" }
-    );
-    docsSections.forEach((sec) => spy.observe(sec));
+        }
+      }
+
+      const secId = activeSec.id;
+      navItems.forEach((a) =>
+        a.classList.toggle("active", a.getAttribute("href") === "#" + secId)
+      );
+      updateInlineToc(secId);
+
+      const subHeadings = Array.from(activeSec.querySelectorAll("h3[id]"));
+      let activeSubId = null;
+      if (atBottom && subHeadings.length > 0) {
+        activeSubId = subHeadings[subHeadings.length - 1].id;
+      } else {
+        for (const h of subHeadings) {
+          if (h.getBoundingClientRect().top <= threshold) {
+            activeSubId = h.id;
+          } else {
+            break;
+          }
+        }
+      }
+      setActiveSubHeading(activeSubId);
+    }
+
+    function scheduleScrollSpy() {
+      if (!spyTick) {
+        spyTick = true;
+        requestAnimationFrame(syncScrollSpy);
+      }
+    }
+
+    window.addEventListener("scroll", scheduleScrollSpy, { passive: true });
+    window.addEventListener("resize", scheduleScrollSpy, { passive: true });
+    window.addEventListener("hashchange", scheduleScrollSpy);
+    syncScrollSpy();
   }
 
   // Command Palette Modal on Docs
