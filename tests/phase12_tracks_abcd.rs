@@ -1123,3 +1123,207 @@ def use_highlight(opts: Opts) -> str:
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn round7_generic_specialization_and_real_world_fixes() {
+    let dir = temp_dir("round7_generics");
+
+    // 1. Positive test: Generic[T] + PEP 695 class specialization + all 10 Round 7 fixes
+    let pos_src = r#"import re
+import typing as t
+from typing import Generic, Literal, Optional, TypeVar
+
+T = TypeVar("T")
+
+class Box(Generic[T]):
+    value: T
+
+    def __init__(self, value: T) -> None:
+        self.value = value
+
+    def get(self) -> T:
+        return self.value
+
+    def put(self, v: T) -> None:
+        self.value = v
+
+class Pair[A, B]:
+    first: A
+    second: B
+
+    def __init__(self, first: A, second: B) -> None:
+        self.first = first
+        self.second = second
+
+    def get_first(self) -> A:
+        return self.first
+
+b = Box[int](42)
+got_i: int = b.get()
+attr_i: int = b.value
+b.put(7)
+
+b2 = Box(99)
+got_i2: int = b2.get()
+b2.put(100)
+
+p = Pair[str, int]("hi", 1)
+ps: str = p.get_first()
+
+# Unbound method call on a class + implicit cls in __class_getitem__
+class BaseFilter:
+    def __init__(self, mode: str) -> None:
+        self.mode = mode
+
+    def __class_getitem__(cls, item: object) -> type:
+        return cls
+
+class SubFilter(BaseFilter):
+    def __init__(self, mode: str) -> None:
+        BaseFilter.__init__(self, mode)
+
+# Unannotated int += float widening
+def accumulate(n: int) -> float:
+    total = 0
+    for i in range(n):
+        total += float(i) * 0.5
+    return total
+
+# Uppercase builtin aliases + NewType arithmetic
+Config = dict
+Pos = t.NewType("Pos", int)
+
+def step_pos(p: Pos) -> int:
+    return p + 1
+
+def read_cfg(cfg: Config) -> int:
+    return len(cfg)
+
+# typing.TypedDict attribute base + TYPE_CHECKING alias
+if t.TYPE_CHECKING:
+    AliasInt = int
+
+class SockOpts(t.TypedDict):
+    host: str
+
+# Negative Literal[-1, 0, 1] + literal narrowing
+def push_dir(d: Literal[-1, 0, 1]) -> int:
+    return d
+
+neg_lit_ok: int = push_dir(-1)
+
+def take_fmt(fmt: Literal["full", "short"]) -> str:
+    return fmt
+
+def use_fmt(fmt: str) -> str:
+    if fmt in ("full", "short"):
+        return take_fmt(fmt)
+    return "short"
+
+# Walrus surviving BoolOp::And
+def find_group(text: str) -> str:
+    if (m := re.search("a+", text)) and m.group(0):
+        return m.group(0)
+    return ""
+"#;
+    let pos_file = dir.join("round7_pos.py");
+    std::fs::write(&pos_file, pos_src).unwrap();
+    let r_pos = compile_source(&pos_file, pos_src, true);
+    assert!(
+        r_pos.diagnostics.is_empty(),
+        "expected zero strict errors in round7_pos.py, got:\n{:#?}",
+        r_pos.diagnostics
+    );
+
+    // 2. Negative soundness tests for generic specialization and Round 7 guards
+    let neg_cases = [
+        (
+            "generic_put_wrong_type.py",
+            r#"from typing import Generic, TypeVar
+T = TypeVar("T")
+class Box(Generic[T]):
+    value: T
+    def __init__(self, value: T) -> None:
+        self.value = value
+    def put(self, v: T) -> None:
+        self.value = v
+b = Box[int](1)
+b.put("bad")
+"#,
+        ),
+        (
+            "generic_get_wrong_type.py",
+            r#"from typing import Generic, TypeVar
+T = TypeVar("T")
+class Box(Generic[T]):
+    value: T
+    def __init__(self, value: T) -> None:
+        self.value = value
+    def get(self) -> T:
+        return self.value
+b = Box[int](1)
+s: str = b.get()
+"#,
+        ),
+        (
+            "generic_box_int_not_box_str.py",
+            r#"from typing import Generic, TypeVar
+T = TypeVar("T")
+class Box(Generic[T]):
+    value: T
+    def __init__(self, value: T) -> None:
+        self.value = value
+def take_str_box(x: Box[str]) -> str:
+    return x.value
+b = Box[int](1)
+take_str_box(b)
+"#,
+        ),
+        (
+            "generic_ctor_inferred_put_bad.py",
+            r#"from typing import Generic, TypeVar
+T = TypeVar("T")
+class Box(Generic[T]):
+    value: T
+    def __init__(self, value: T) -> None:
+        self.value = value
+    def put(self, v: T) -> None:
+        self.value = v
+b = Box(42)
+b.put("bad")
+"#,
+        ),
+        (
+            "generic_attr_wrong_type.py",
+            r#"from typing import Generic, TypeVar
+T = TypeVar("T")
+class Box(Generic[T]):
+    value: T
+    def __init__(self, value: T) -> None:
+        self.value = value
+b = Box[int](1)
+s: str = b.value
+"#,
+        ),
+        (
+            "explicit_int_augassign_float.py",
+            "def f() -> int:\n    x: int = 0\n    x += 0.5\n    return x\n",
+        ),
+        (
+            "negative_literal_out_of_range.py",
+            "from typing import Literal\ndef f(d: Literal[-1, 0, 1]) -> int:\n    return d\nf(-2)\n",
+        ),
+    ];
+
+    for (fname, src) in neg_cases {
+        let p = dir.join(fname);
+        std::fs::write(&p, src).unwrap();
+        let r = compile_source(&p, src, true);
+        assert!(
+            !r.diagnostics.is_empty(),
+            "expected strict error for negative soundness case {fname}, got none"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -502,7 +502,7 @@ fn resolve_completions(uri: &str, line_0: usize, char_0: usize, state: &LspState
                     });
                     if let Some(ty) = var_ty {
                         match ty {
-                            PysType::Class(cname) => {
+                            PysType::Class(cname) | PysType::GenericClass(cname, _) => {
                                 if let Some(cmems) = c.class_members.get(&cname) {
                                     for (m, kind) in cmems {
                                         push_item(m, *kind, &format!("{cname}.{m}"));

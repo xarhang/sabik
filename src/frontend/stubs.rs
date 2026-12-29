@@ -24,6 +24,7 @@ pub struct ModuleExportStub {
     pub classes: BTreeMap<String, BTreeMap<String, PysType>>,
     pub class_methods: BTreeMap<String, BTreeMap<String, FunctionSig>>,
     pub class_parents: BTreeMap<String, Vec<String>>,
+    pub class_type_params: BTreeMap<String, Vec<String>>,
     pub variables: BTreeMap<String, PysType>,
     pub type_aliases: BTreeMap<String, PysType>,
     pub enums: BTreeMap<String, PysType>,
@@ -405,6 +406,7 @@ impl StubLoader {
         let mut imported_class_methods: BTreeMap<String, BTreeMap<String, FunctionSig>> =
             BTreeMap::new();
         let mut imported_class_parents: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut imported_class_type_params: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut imported_class_method_overloads: BTreeMap<(String, String), Vec<FunctionSig>> =
             BTreeMap::new();
 
@@ -437,6 +439,9 @@ impl StubLoader {
                                     if let Some(cp) = dep_stub.class_parents.get(k) {
                                         imported_class_parents.insert(k.clone(), cp.clone());
                                     }
+                                    if let Some(tp) = dep_stub.class_type_params.get(k) {
+                                        imported_class_type_params.insert(k.clone(), tp.clone());
+                                    }
                                 }
                             }
                             continue;
@@ -464,6 +469,9 @@ impl StubLoader {
                             }
                             if let Some(cp) = dep_stub.class_parents.get(orig) {
                                 imported_class_parents.insert(orig.clone(), cp.clone());
+                            }
+                            if let Some(tp) = dep_stub.class_type_params.get(orig) {
+                                imported_class_type_params.insert(orig.clone(), tp.clone());
                             }
                             for ((cn, mn), ovs) in &dep_stub.class_method_overloads {
                                 if cn == orig {
@@ -603,6 +611,9 @@ impl StubLoader {
                     }
                     if let Some(cp) = imported_class_parents.remove(&cname) {
                         stub.class_parents.insert(cname.clone(), cp);
+                    }
+                    if let Some(tp) = imported_class_type_params.remove(&cname) {
+                        stub.class_type_params.insert(cname.clone(), tp);
                     }
                     for ((cn, mn), ovs) in &imported_class_method_overloads {
                         if cn == &cname {
@@ -760,7 +771,7 @@ impl StubLoader {
                                     };
                                     stub.type_aliases.insert(n.id.to_string(), tv);
                                 }
-                            } else if is_likely_type_alias_rhs(&a.value) {
+                            } else if is_likely_type_alias_rhs_for_name(n.id.as_str(), &a.value) {
                                 let ty = quick_resolve_type(&a.value, &[]);
                                 sig_buf.push_str(&format!("type {}={};", n.id, ty));
                                 stub.type_aliases.insert(n.id.to_string(), ty);
@@ -803,16 +814,78 @@ impl StubLoader {
                 Stmt::ClassDef(c) => {
                     let start = usize::from(c.range().start()) as u32;
                     let is_iface = pre.interface_offsets.contains(&start);
+                    fn base_name_of(a: &Expr) -> Option<&str> {
+                        match a {
+                            Expr::Name(n) => Some(n.id.as_str()),
+                            Expr::Attribute(at) => Some(at.attr.as_str()),
+                            Expr::Subscript(sub) => match sub.value.as_ref() {
+                                Expr::Name(n) => Some(n.id.as_str()),
+                                Expr::Attribute(at) => Some(at.attr.as_str()),
+                                _ => None,
+                            },
+                            _ => None,
+                        }
+                    }
                     let is_typed_dict = c.arguments.as_ref().is_some_and(|args| {
                         args.args
                             .iter()
-                            .any(|a| matches!(a, Expr::Name(n) if n.id.as_str() == "TypedDict"))
+                            .any(|a| base_name_of(a) == Some("TypedDict"))
                     });
                     let is_protocol = c.arguments.as_ref().is_some_and(|args| {
                         args.args
                             .iter()
-                            .any(|a| matches!(a, Expr::Name(n) if n.id.as_str() == "Protocol"))
+                            .any(|a| base_name_of(a) == Some("Protocol"))
                     });
+                    let mut cls_type_params: Vec<String> = c
+                        .type_params
+                        .as_ref()
+                        .map(|tp| {
+                            tp.type_params
+                                .iter()
+                                .filter_map(|t| match t {
+                                    ruff_python_ast::TypeParam::TypeVar(tv) => {
+                                        Some(tv.name.to_string())
+                                    }
+                                    ruff_python_ast::TypeParam::ParamSpec(ps) => {
+                                        Some(ps.name.to_string())
+                                    }
+                                    _ => None,
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if let Some(args) = &c.arguments {
+                        for a in &args.args {
+                            if let Expr::Subscript(sub) = a {
+                                let head = match sub.value.as_ref() {
+                                    Expr::Name(n) => Some(n.id.as_str()),
+                                    Expr::Attribute(at) => Some(at.attr.as_str()),
+                                    _ => None,
+                                };
+                                if matches!(head, Some("Generic" | "Protocol")) {
+                                    match sub.slice.as_ref() {
+                                        Expr::Name(n) => {
+                                            let s = n.id.to_string();
+                                            if !cls_type_params.contains(&s) {
+                                                cls_type_params.push(s);
+                                            }
+                                        }
+                                        Expr::Tuple(tup) => {
+                                            for elt in &tup.elts {
+                                                if let Expr::Name(n) = elt {
+                                                    let s = n.id.to_string();
+                                                    if !cls_type_params.contains(&s) {
+                                                        cls_type_params.push(s);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                    }
                     let is_dataclass = c.decorator_list.iter().any(|d| match &d.expression {
                         Expr::Name(n) => n.id.as_str() == "dataclass",
                         Expr::Call(call) => {
@@ -854,7 +927,7 @@ impl StubLoader {
                                     let (ty, has_default) = unwrap_required_not_required(
                                         &aa.annotation,
                                         aa.value.is_some() || is_typed_dict_total_false,
-                                        &[],
+                                        &cls_type_params,
                                     );
                                     fields.push(FieldSig {
                                         name: n.id.to_string(),
@@ -876,7 +949,7 @@ impl StubLoader {
                                 }
                             }
                             Stmt::FunctionDef(m) => {
-                                let sig = extract_fn_sig(m, &[]);
+                                let sig = extract_fn_sig(m, &cls_type_params);
                                 if sig.method_kind == MethodKind::Property {
                                     attrs.insert(m.name.to_string(), sig.return_type.clone());
                                 }
@@ -944,7 +1017,10 @@ impl StubLoader {
                             parents.push("Generic".to_string());
                         }
                         if !parents.is_empty() {
-                            stub.class_parents.insert(cname, parents);
+                            stub.class_parents.insert(cname.clone(), parents);
+                        }
+                        if !cls_type_params.is_empty() {
+                            stub.class_type_params.insert(cname, cls_type_params);
                         }
                     }
                 }
@@ -1081,6 +1157,12 @@ fn resolve_intra_stub_type(
                 .map(|t| resolve_intra_stub_type(t, ifaces, protos, aliases, seen))
                 .collect(),
         ),
+        PysType::GenericClass(name, args) => PysType::GenericClass(
+            name.clone(),
+            args.iter()
+                .map(|t| resolve_intra_stub_type(t, ifaces, protos, aliases, seen))
+                .collect(),
+        ),
         PysType::VarTuple(t) => PysType::VarTuple(Box::new(resolve_intra_stub_type(
             t, ifaces, protos, aliases, seen,
         ))),
@@ -1122,6 +1204,11 @@ fn extract_fn_sig(f: &ruff_python_ast::StmtFunctionDef, type_params: &[String]) 
                 _ => {}
             }
         }
+    }
+    if matches!(f.name.as_str(), "__class_getitem__" | "__init_subclass__")
+        && method_kind == MethodKind::Instance
+    {
+        method_kind = MethodKind::ClassMethod;
     }
     let params: Vec<ParamSig> = f
         .parameters
@@ -1234,6 +1321,7 @@ fn quick_resolve_type_d(expr: &Expr, type_params: &[String], depth: usize) -> Py
                 "float" => PysType::Float,
                 "bool" => PysType::Bool,
                 "str" => PysType::Str,
+                "LiteralString" => PysType::Str,
                 "bytes" | "bytearray" => PysType::Bytes,
                 "None" => PysType::NoneType,
                 "NoReturn" | "Never" => PysType::Never,
@@ -1321,7 +1409,8 @@ fn quick_resolve_type_d(expr: &Expr, type_params: &[String], depth: usize) -> Py
                             depth + 1,
                         )))
                     }
-                    "dict" | "Dict" | "Mapping" | "MutableMapping" => {
+                    "dict" | "Dict" | "Mapping" | "MutableMapping" | "DefaultDict"
+                    | "defaultdict" => {
                         if let Expr::Tuple(t) = s.slice.as_ref() {
                             if t.elts.len() == 2 {
                                 return PysType::Dict(
@@ -1416,7 +1505,18 @@ fn quick_resolve_type_d(expr: &Expr, type_params: &[String], depth: usize) -> Py
                             PysType::Literal(vals)
                         }
                     }
-                    _ => PysType::Any,
+                    "Type" | "type" => PysType::Class("type".to_string()),
+                    other => {
+                        let targs: Vec<PysType> = match s.slice.as_ref() {
+                            Expr::Tuple(t) => t
+                                .elts
+                                .iter()
+                                .map(|e| quick_resolve_type_d(e, type_params, depth + 1))
+                                .collect(),
+                            single => vec![quick_resolve_type_d(single, type_params, depth + 1)],
+                        };
+                        PysType::GenericClass(other.to_string(), targs)
+                    }
                 }
             } else {
                 PysType::Any
@@ -1458,7 +1558,7 @@ fn collect_referenced_classes(ty: &PysType, out: &mut HashSet<String>) {
             collect_referenced_classes(k, out);
             collect_referenced_classes(v, out);
         }
-        PysType::Tuple(ts) | PysType::Union(ts) => {
+        PysType::Tuple(ts) | PysType::Union(ts) | PysType::GenericClass(_, ts) => {
             for t in ts {
                 collect_referenced_classes(t, out);
             }
@@ -1552,6 +1652,32 @@ fn is_type_alias_ann(ann: &Expr) -> bool {
         Expr::Attribute(a) => a.attr.as_str() == "TypeAlias",
         _ => false,
     }
+}
+
+fn is_likely_type_alias_rhs_for_name(lhs: &str, expr: &Expr) -> bool {
+    if lhs.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+        if let Expr::Name(rhs) = expr {
+            if matches!(
+                rhs.id.as_str(),
+                "int"
+                    | "float"
+                    | "bool"
+                    | "str"
+                    | "bytes"
+                    | "bytearray"
+                    | "list"
+                    | "dict"
+                    | "set"
+                    | "frozenset"
+                    | "tuple"
+                    | "object"
+                    | "Any"
+            ) {
+                return true;
+            }
+        }
+    }
+    is_likely_type_alias_rhs(expr)
 }
 
 fn is_likely_type_alias_rhs(expr: &Expr) -> bool {

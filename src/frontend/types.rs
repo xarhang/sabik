@@ -131,6 +131,7 @@ pub enum PysType {
     Protocol(ProtocolShape),
     Object(ObjectShape),
     Class(String),
+    GenericClass(String, Vec<PysType>),
     NewType(String, Box<PysType>),
     Module(String),
     TypeVar(String),
@@ -170,6 +171,13 @@ impl PysType {
             flat.remove(0)
         } else {
             PysType::Union(flat)
+        }
+    }
+
+    pub fn class_name(&self) -> Option<&str> {
+        match self {
+            PysType::Class(c) | PysType::GenericClass(c, _) => Some(c.as_str()),
+            _ => None,
         }
     }
 
@@ -231,6 +239,10 @@ impl PysType {
     pub fn substitute(&self, bindings: &HashMap<String, PysType>) -> PysType {
         match self {
             PysType::TypeVar(name) => bindings.get(name).cloned().unwrap_or_else(|| self.clone()),
+            PysType::GenericClass(name, args) => PysType::GenericClass(
+                name.clone(),
+                args.iter().map(|a| a.substitute(bindings)).collect(),
+            ),
             PysType::List(a) => PysType::List(Box::new(a.substitute(bindings))),
             PysType::Sequence(a) => PysType::Sequence(Box::new(a.substitute(bindings))),
             PysType::Set(a) => PysType::Set(Box::new(a.substitute(bindings))),
@@ -313,6 +325,13 @@ impl PysType {
                     Self::unify_type_vars(p, a, bindings);
                 }
             }
+            (PysType::GenericClass(p, pa), PysType::GenericClass(a, aa))
+                if p == a && pa.len() == aa.len() =>
+            {
+                for (px, ax) in pa.iter().zip(aa.iter()) {
+                    Self::unify_type_vars(px, ax, bindings);
+                }
+            }
             (PysType::Awaitable(p), PysType::Awaitable(a)) => Self::unify_type_vars(p, a, bindings),
             (PysType::AsyncIterable(p), PysType::AsyncIterable(a)) => {
                 Self::unify_type_vars(p, a, bindings)
@@ -341,7 +360,9 @@ impl PysType {
             | PysType::TypeGuard(t)
             | PysType::TypeIs(t) => t.contains_type_var(),
             PysType::Dict(k, v) => k.contains_type_var() || v.contains_type_var(),
-            PysType::Tuple(ts) | PysType::Union(ts) => ts.iter().any(|t| t.contains_type_var()),
+            PysType::Tuple(ts) | PysType::Union(ts) | PysType::GenericClass(_, ts) => {
+                ts.iter().any(|t| t.contains_type_var())
+            }
             PysType::Callable { params, ret, .. } => {
                 params.iter().any(|p| p.contains_type_var()) || ret.contains_type_var()
             }
@@ -466,12 +487,22 @@ impl PysType {
             }
             (PysType::Protocol(a), PysType::Protocol(b)) => a.name == b.name,
             (PysType::Callable { .. }, PysType::Callable { .. }) => true,
-            (PysType::Class(_), PysType::Callable { .. }) => true,
+            (PysType::Class(_), PysType::Callable { .. })
+            | (PysType::GenericClass(_, _), PysType::Callable { .. }) => true,
             (PysType::Awaitable(a), PysType::Awaitable(b)) => a.is_assignable_to(b),
             (PysType::AsyncIterable(a), PysType::AsyncIterable(b)) => a.is_assignable_to(b),
             (PysType::NewType(a, _), PysType::NewType(b, _)) => a == b,
             (PysType::NewType(_, base), other) => base.is_assignable_to(other),
             (PysType::Class(a), PysType::Class(b)) => a == b || b == "object" || b == "type",
+            (PysType::GenericClass(a, aa), PysType::GenericClass(b, ba)) => {
+                (a == b || b == "object")
+                    && aa.len() == ba.len()
+                    && aa.iter().zip(ba.iter()).all(|(x, y)| x.is_assignable_to(y))
+            }
+            (PysType::GenericClass(a, _), PysType::Class(b)) => {
+                a == b || b == "object" || b == "type"
+            }
+            (PysType::Class(a), PysType::GenericClass(b, _)) => a == b,
             (PysType::Protocol(_), PysType::Class(b)) if b == "type" => true,
             _ => false,
         }
@@ -532,6 +563,13 @@ impl PysType {
             PysType::Protocol(proto) => proto.name.clone(),
             PysType::Object(shape) => shape.name.clone(),
             PysType::Class(name) => name.clone(),
+            PysType::GenericClass(name, args) => {
+                let inner: Vec<String> = args
+                    .iter()
+                    .map(|a| a.canonical_python_annotation())
+                    .collect();
+                format!("{name}[{}]", inner.join(", "))
+            }
             PysType::NewType(name, _) => name.clone(),
             PysType::Module(_) => "Any".to_string(),
             PysType::TypeVar(name) => name.clone(),
@@ -579,6 +617,7 @@ pub struct TypeEnv {
     pub classes: BTreeMap<String, BTreeMap<String, PysType>>,
     pub class_methods: BTreeMap<String, BTreeMap<String, FunctionSig>>,
     pub class_parents: BTreeMap<String, Vec<String>>,
+    pub class_type_params: BTreeMap<String, Vec<String>>,
     pub protocols: BTreeMap<String, ProtocolShape>,
     pub dataclasses: BTreeMap<String, ObjectShape>,
     pub type_aliases: BTreeMap<String, PysType>,
@@ -909,6 +948,11 @@ impl TypeEnv {
             ("ResourceWarning", "Warning"),
             ("TextIO", "IO"),
             ("BinaryIO", "IO"),
+            ("TextIO", "TextIOBase"),
+            ("BinaryIO", "BufferedIOBase"),
+            ("TextIOBase", "IOBase"),
+            ("BufferedIOBase", "IOBase"),
+            ("IOBase", "IO"),
             ("EOFError", "Exception"),
             ("FloatingPointError", "ArithmeticError"),
             ("UnboundLocalError", "NameError"),
@@ -945,6 +989,7 @@ impl TypeEnv {
             classes: BTreeMap::new(),
             class_methods: BTreeMap::new(),
             class_parents,
+            class_type_params: BTreeMap::new(),
             protocols: BTreeMap::new(),
             dataclasses: BTreeMap::new(),
             type_aliases: BTreeMap::new(),
@@ -952,6 +997,21 @@ impl TypeEnv {
             overloads: HashMap::new(),
             class_method_overloads: HashMap::new(),
         }
+    }
+
+    /// Build a `TypeVar -> concrete_arg` substitution map for a specialized `GenericClass`.
+    pub fn generic_subst_map(
+        &self,
+        class_name: &str,
+        args: &[PysType],
+    ) -> HashMap<String, PysType> {
+        let mut map = HashMap::new();
+        if let Some(params) = self.class_type_params.get(class_name) {
+            for (p, a) in params.iter().zip(args.iter()) {
+                map.insert(p.clone(), a.clone());
+            }
+        }
+        map
     }
 
     /// Check assignability taking `StrEnum` / `IntEnum`, class inheritance, nested containers,
@@ -1008,6 +1068,21 @@ impl TypeEnv {
                 }
             }
         }
+        if let PysType::GenericClass(name, args) = expected {
+            if let Some(al) = self.type_aliases.get(name) {
+                let sm = self.generic_subst_map(name, args);
+                let unfolded = al.substitute(&sm);
+                let pair = (Self::coinductive_lhs_key(actual), format!("e:{name}"));
+                if !seen.insert(pair.clone()) {
+                    return true;
+                }
+                let ok = self.is_assignable_inner(actual, &unfolded, seen, depth + 1);
+                seen.remove(&pair);
+                if ok {
+                    return true;
+                }
+            }
+        }
         if let PysType::Class(name) = actual {
             if let Some(al) = self.type_aliases.get(name) {
                 let pair = (format!("a:{name}"), expected.canonical_python_annotation());
@@ -1038,7 +1113,54 @@ impl TypeEnv {
             (PysType::Class(cname), PysType::Protocol(proto)) => {
                 self.missing_protocol_member(cname, proto).is_none()
             }
+            (PysType::GenericClass(cname, _), PysType::Protocol(proto)) => {
+                self.missing_protocol_member(cname, proto).is_none()
+            }
             (PysType::Class(a), PysType::Class(b)) => self.is_subclass(a, b),
+            (PysType::GenericClass(a, aa), PysType::GenericClass(b, ba)) => {
+                if !self.is_subclass(a, b) {
+                    return false;
+                }
+                if a == b && aa.len() == ba.len() {
+                    aa.iter()
+                        .zip(ba.iter())
+                        .all(|(x, y)| self.is_assignable_inner(x, y, seen, depth + 1))
+                } else {
+                    aa.len() != ba.len()
+                        || aa
+                            .iter()
+                            .zip(ba.iter())
+                            .all(|(x, y)| self.is_assignable_inner(x, y, seen, depth + 1))
+                }
+            }
+            (PysType::GenericClass(a, _), PysType::Class(b)) => self.is_subclass(a, b),
+            (PysType::Class(a), PysType::GenericClass(b, _)) => self.is_subclass(a, b),
+            (PysType::GenericClass(cname, args), PysType::Sequence(b)) => {
+                if self.is_subclass(cname, "Sequence")
+                    || self.is_subclass(cname, "Iterable")
+                    || self.is_subclass(cname, "List")
+                    || self.is_subclass(cname, "list")
+                {
+                    if let Some(first) = args.first() {
+                        return self.is_assignable_inner(first, b, seen, depth + 1);
+                    }
+                    return true;
+                }
+                if let Some(iter_sig) = self.lookup_class_method(cname, "__iter__") {
+                    let sm = self.generic_subst_map(cname, args);
+                    let rt = iter_sig.return_type.substitute(&sm);
+                    let elem = match &rt {
+                        PysType::Sequence(a)
+                        | PysType::List(a)
+                        | PysType::Set(a)
+                        | PysType::VarTuple(a) => (**a).clone(),
+                        PysType::Any | PysType::Unknown => PysType::Any,
+                        _ => return false,
+                    };
+                    return self.is_assignable_inner(&elem, b, seen, depth + 1);
+                }
+                false
+            }
             (PysType::Class(a), PysType::Dict(_, _))
                 if matches!(a.as_str(), "defaultdict" | "OrderedDict" | "Counter") =>
             {

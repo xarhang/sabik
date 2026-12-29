@@ -162,7 +162,28 @@ impl<'a> TypeChecker<'a> {
         // Pass 1: Collect imports (including conditional/try/with/match blocks, excluding nested defs/classes),
         // interfaces, classes, type aliases, TypeVar/NewType declarations, and function signatures
         self.collect_nested_imports(&module.body);
-        for stmt in &module.body {
+        let mut pass1_stmts: Vec<&Stmt> = Vec::new();
+        fn collect_pass1_stmts<'s>(stmts: &'s [Stmt], out: &mut Vec<&'s Stmt>) {
+            for s in stmts {
+                out.push(s);
+                match s {
+                    Stmt::Try(t) => collect_pass1_stmts(&t.body, out),
+                    Stmt::If(if_s) => {
+                        let is_tc = match if_s.test.as_ref() {
+                            Expr::Name(n) => n.id.as_str() == "TYPE_CHECKING",
+                            Expr::Attribute(a) => a.attr.as_str() == "TYPE_CHECKING",
+                            _ => false,
+                        };
+                        if is_tc {
+                            collect_pass1_stmts(&if_s.body, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        collect_pass1_stmts(&module.body, &mut pass1_stmts);
+        for stmt in pass1_stmts {
             match stmt {
                 Stmt::ClassDef(cls) => self.register_class_or_interface(cls),
                 Stmt::TypeAlias(ta) => {
@@ -255,7 +276,8 @@ impl<'a> TypeChecker<'a> {
                                     },
                                 );
                             }
-                        } else if is_likely_type_alias_expr(&a.value) {
+                        } else if is_likely_type_alias_expr_for_name(lhs_name.id.as_str(), &a.value)
+                        {
                             let resolved = self.resolve_type_expr(&a.value);
                             self.env
                                 .type_aliases
@@ -563,6 +585,12 @@ impl<'a> TypeChecker<'a> {
                     .class_methods
                     .entry(cn.clone())
                     .or_insert_with(|| ms.clone());
+            }
+            for (cn, tps) in &st.class_type_params {
+                self.env
+                    .class_type_params
+                    .entry(cn.clone())
+                    .or_insert_with(|| tps.clone());
             }
         }
 
@@ -1007,6 +1035,12 @@ impl<'a> TypeChecker<'a> {
                     .map(|t| self.resolve_imported_type_inner(t, seen, depth + 1))
                     .collect(),
             ),
+            PysType::GenericClass(name, args) => PysType::GenericClass(
+                name.clone(),
+                args.iter()
+                    .map(|t| self.resolve_imported_type_inner(t, seen, depth + 1))
+                    .collect(),
+            ),
             PysType::VarTuple(t) => PysType::VarTuple(Box::new(self.resolve_imported_type_inner(
                 t,
                 seen,
@@ -1040,15 +1074,27 @@ impl<'a> TypeChecker<'a> {
         let start_byte = usize::from(cls.range().start());
         let end_byte = usize::from(cls.range().end());
         let is_interface = self.interface_offsets.contains(&(start_byte as u32));
+        fn base_head_name(a: &Expr) -> Option<&str> {
+            match a {
+                Expr::Name(n) => Some(n.id.as_str()),
+                Expr::Attribute(at) => Some(at.attr.as_str()),
+                Expr::Subscript(sub) => match sub.value.as_ref() {
+                    Expr::Name(n) => Some(n.id.as_str()),
+                    Expr::Attribute(at) => Some(at.attr.as_str()),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
         let is_typed_dict = cls.arguments.as_ref().is_some_and(|args| {
             args.args
                 .iter()
-                .any(|a| matches!(a, Expr::Name(n) if n.id.as_str() == "TypedDict"))
+                .any(|a| base_head_name(a) == Some("TypedDict"))
         });
         let is_protocol = cls.arguments.as_ref().is_some_and(|args| {
             args.args
                 .iter()
-                .any(|a| matches!(a, Expr::Name(n) if n.id.as_str() == "Protocol"))
+                .any(|a| base_head_name(a) == Some("Protocol"))
         });
         let is_dataclass = cls.decorator_list.iter().any(|d| match &d.expression {
             Expr::Name(n) => n.id.as_str() == "dataclass",
@@ -1097,6 +1143,38 @@ impl<'a> TypeChecker<'a> {
                         self.active_type_params.push(ps.name.to_string());
                     }
                     _ => {}
+                }
+            }
+        }
+        if let Some(args) = &cls.arguments {
+            for a in &args.args {
+                if let Expr::Subscript(sub) = a {
+                    let head = match sub.value.as_ref() {
+                        Expr::Name(n) => Some(n.id.as_str()),
+                        Expr::Attribute(at) => Some(at.attr.as_str()),
+                        _ => None,
+                    };
+                    if matches!(head, Some("Generic" | "Protocol")) {
+                        match sub.slice.as_ref() {
+                            Expr::Name(n) => {
+                                let s = n.id.to_string();
+                                if !self.active_type_params.contains(&s) {
+                                    self.active_type_params.push(s);
+                                }
+                            }
+                            Expr::Tuple(tup) => {
+                                for elt in &tup.elts {
+                                    if let Expr::Name(n) = elt {
+                                        let s = n.id.to_string();
+                                        if !self.active_type_params.contains(&s) {
+                                            self.active_type_params.push(s);
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                 }
             }
         }
@@ -1167,6 +1245,11 @@ impl<'a> TypeChecker<'a> {
                                 _ => {}
                             }
                         }
+                    }
+                    if matches!(m.name.as_str(), "__class_getitem__" | "__init_subclass__")
+                        && method_kind == MethodKind::Instance
+                    {
+                        method_kind = MethodKind::ClassMethod;
                     }
                     let m_pos_count = m.parameters.posonlyargs.len() + m.parameters.args.len();
                     let m_params: Vec<ParamSig> = m
@@ -1262,11 +1345,14 @@ impl<'a> TypeChecker<'a> {
                 _ => {}
             }
         }
-        self.active_type_params = prev_tps;
+        let cls_tps = std::mem::replace(&mut self.active_type_params, prev_tps);
 
         let name = cls.name.to_string();
         if !parents.is_empty() {
             self.env.class_parents.insert(name.clone(), parents);
+        }
+        if !cls_tps.is_empty() {
+            self.env.class_type_params.insert(name.clone(), cls_tps);
         }
         if is_interface || is_typed_dict {
             let shape = ObjectShape {
@@ -1754,6 +1840,11 @@ impl<'a> TypeChecker<'a> {
                         }
                     }
                 }
+                if matches!(f.name.as_str(), "__class_getitem__" | "__init_subclass__")
+                    && method_kind == MethodKind::Instance
+                {
+                    method_kind = MethodKind::ClassMethod;
+                }
                 let prev_rets = std::mem::take(&mut self.current_fn_return_types);
                 let prev_exp_ret = self.current_fn_expected_ret.clone();
                 let exp_ret = f.returns.as_deref().map(|r| {
@@ -1782,17 +1873,22 @@ impl<'a> TypeChecker<'a> {
                 self.env.push_scope();
                 self.narrowed_orig_stack.push(BTreeMap::new());
                 if method_kind != MethodKind::StaticMethod {
-                    let self_name = if method_kind == MethodKind::ClassMethod {
-                        "cls"
-                    } else {
-                        "self"
-                    };
-                    let explicit_self_ty = f
+                    let first_p = f
                         .parameters
                         .posonlyargs
                         .iter()
                         .chain(f.parameters.args.iter())
-                        .next()
+                        .next();
+                    let self_name = first_p
+                        .map(|p| p.parameter.name.to_string())
+                        .unwrap_or_else(|| {
+                            if method_kind == MethodKind::ClassMethod {
+                                "cls".to_string()
+                            } else {
+                                "self".to_string()
+                            }
+                        });
+                    let explicit_self_ty = first_p
                         .and_then(|p| p.parameter.annotation.as_deref())
                         .map(|a| {
                             if method_kind == MethodKind::ClassMethod {
@@ -2403,16 +2499,43 @@ impl<'a> TypeChecker<'a> {
                     if !res.is_assignable_to(&lhs_ty)
                         && !matches!(lhs_ty, PysType::Any | PysType::Unknown)
                     {
-                        let pos = self
-                            .sm
-                            .byte_to_pos(self.source, usize::from(aa.range().start()));
-                        self.diags.push(Diagnostic::error(
-                            pos.line,
-                            pos.column,
-                            ErrorCode::E002,
-                            format!("Incompatible augmented assignment: cannot assign '{}' back to '{}'", res, lhs_ty),
-                            None,
-                        ));
+                        let widened_int_to_float = if let Expr::Name(n) = aa.target.as_ref() {
+                            if let Some(existing) = self.env.lookup_current_scope(n.id.as_str()) {
+                                if !existing.is_explicit_annotation
+                                    && !existing.is_final
+                                    && existing.ty == PysType::Int
+                                    && res == PysType::Float
+                                {
+                                    self.env.define(
+                                        n.id.to_string(),
+                                        VarBinding {
+                                            ty: PysType::Float,
+                                            is_explicit_annotation: false,
+                                            is_final: false,
+                                        },
+                                    );
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        if !widened_int_to_float {
+                            let pos = self
+                                .sm
+                                .byte_to_pos(self.source, usize::from(aa.range().start()));
+                            self.diags.push(Diagnostic::error(
+                                pos.line,
+                                pos.column,
+                                ErrorCode::E002,
+                                format!("Incompatible augmented assignment: cannot assign '{}' back to '{}'", res, lhs_ty),
+                                None,
+                            ));
+                        }
                     }
                 }
             }
@@ -3464,6 +3587,26 @@ impl<'a> TypeChecker<'a> {
                 self.check_binop(&lt, b.op, &rt, usize::from(b.range().start()))
             }
             Expr::UnaryOp(u) => {
+                if u.op == UnaryOp::USub {
+                    if let Expr::NumberLiteral(nl) = u.operand.as_ref() {
+                        if let ast::Number::Int(i) = &nl.value {
+                            if let Some(neg) = i.as_i64().and_then(|v| v.checked_neg()) {
+                                let matches_lit = |t: &PysType| {
+                                    match t {
+                                    PysType::Literal(vs) => vs.contains(&LiteralValue::Int(neg)),
+                                    PysType::Union(items) => items.iter().any(|it| {
+                                        matches!(it, PysType::Literal(vs) if vs.contains(&LiteralValue::Int(neg)))
+                                    }),
+                                    _ => false,
+                                }
+                                };
+                                if expected.is_some_and(matches_lit) {
+                                    return PysType::Literal(vec![LiteralValue::Int(neg)]);
+                                }
+                            }
+                        }
+                    }
+                }
                 let ot = self.infer_expr(&u.operand, None);
                 match u.op {
                     UnaryOp::Not => PysType::Bool,
@@ -3510,7 +3653,16 @@ impl<'a> TypeChecker<'a> {
                         }
                     }
                 }
-                self.env.pop_scope();
+                let mut walrus_names: HashSet<String> = HashSet::new();
+                for v in &b.values {
+                    collect_walrus_names(v, &mut walrus_names);
+                }
+                let popped = self.env.pop_scope_returning();
+                for (k, binding) in popped {
+                    if walrus_names.contains(&k) {
+                        self.env.define(k, binding);
+                    }
+                }
                 if ts.iter().all(|t| matches!(t, PysType::Bool)) {
                     PysType::Bool
                 } else {
@@ -3759,7 +3911,13 @@ impl<'a> TypeChecker<'a> {
                                     || self.env.dataclasses.contains_key(n.id.as_str())
                         );
                         if is_class_ref && self.env.is_subclass(&cname, "Generic") {
-                            return PysType::Class(cname);
+                            let targs: Vec<PysType> = match s.slice.as_ref() {
+                                Expr::Tuple(t) => {
+                                    t.elts.iter().map(|e| self.resolve_type_expr(e)).collect()
+                                }
+                                single => vec![self.resolve_type_expr(single)],
+                            };
+                            return PysType::GenericClass(cname, targs);
                         }
                         if let Some(sig) = self.env.lookup_class_method(&cname, "__getitem__") {
                             sig.return_type.clone()
@@ -3882,6 +4040,12 @@ impl<'a> TypeChecker<'a> {
                     PysType::Class(cname) => {
                         if let Some(t) = self.env.lookup_class_attr(&cname, a.attr.as_str()) {
                             return t.clone();
+                        }
+                    }
+                    PysType::GenericClass(cname, targs) => {
+                        if let Some(t) = self.env.lookup_class_attr(&cname, a.attr.as_str()) {
+                            let sm = self.env.generic_subst_map(&cname, &targs);
+                            return t.substitute(&sm);
                         }
                     }
                     PysType::Module(mname) => {
@@ -4859,7 +5023,7 @@ impl<'a> TypeChecker<'a> {
                 _ => {}
             }
 
-            if let PysType::Class(cname) = &receiver_ty {
+            if let Some(cname) = receiver_ty.class_name() {
                 if let Some(ovs) = self.lookup_method_overloads(cname, mname) {
                     return self.resolve_overload_call(
                         &ovs,
@@ -4871,8 +5035,18 @@ impl<'a> TypeChecker<'a> {
                     );
                 }
             }
+            let is_class_receiver = matches!(
+                attr.value.as_ref(),
+                Expr::Name(n)
+                    if self.env.classes.contains_key(n.id.as_str())
+                        || self.env.dataclasses.contains_key(n.id.as_str())
+            );
+            let method_subst = match &receiver_ty {
+                PysType::GenericClass(cname, targs) => self.env.generic_subst_map(cname, targs),
+                _ => std::collections::HashMap::new(),
+            };
             let method_sig = match &receiver_ty {
-                PysType::Class(cname) => self
+                PysType::Class(cname) | PysType::GenericClass(cname, _) => self
                     .env
                     .lookup_class_method(cname, mname)
                     .filter(|sig| sig.method_kind != MethodKind::Property)
@@ -4884,15 +5058,27 @@ impl<'a> TypeChecker<'a> {
                     .cloned(),
                 _ => None,
             };
-            if let Some(sig) = method_sig {
+            if let Some(mut sig) = method_sig {
+                if !method_subst.is_empty() {
+                    for p in &mut sig.params {
+                        p.ty = p.ty.substitute(&method_subst);
+                    }
+                    if let Some(vt) = sig.vararg_ty.as_mut() {
+                        *vt = vt.substitute(&method_subst);
+                    }
+                    if let Some(kt) = sig.kwarg_ty.as_mut() {
+                        *kt = kt.substitute(&method_subst);
+                    }
+                    sig.return_type = sig.return_type.substitute(&method_subst);
+                }
                 let non_self: Vec<&ParamSig> = sig
                     .params
                     .iter()
                     .enumerate()
                     .filter(|(idx, p)| {
-                        !(sig.method_kind != MethodKind::StaticMethod
-                            && *idx == 0
-                            && (p.name == "self" || p.name == "cls"))
+                        let strip_first = sig.method_kind == MethodKind::ClassMethod
+                            || (!is_class_receiver && sig.method_kind == MethodKind::Instance);
+                        !(strip_first && *idx == 0 && (p.name == "self" || p.name == "cls"))
                     })
                     .map(|(_, p)| p)
                     .collect();
@@ -5079,13 +5265,56 @@ impl<'a> TypeChecker<'a> {
             }
             return *ret;
         }
-        for arg in &c.arguments.args {
-            self.infer_expr(arg, None);
-        }
+        let arg_types: Vec<PysType> = c
+            .arguments
+            .args
+            .iter()
+            .map(|arg| self.infer_expr(arg, None))
+            .collect();
         for kw in &c.arguments.keywords {
             self.infer_expr(&kw.value, None);
         }
         match callee_ty {
+            PysType::GenericClass(cname, targs) => {
+                let is_sub_ctor = matches!(c.func.as_ref(), Expr::Subscript(_));
+                let sm = self.env.generic_subst_map(&cname, &targs);
+                if is_sub_ctor {
+                    if self.strict_mode {
+                        if let Some(init_sig) =
+                            self.env.lookup_class_method(&cname, "__init__").cloned()
+                        {
+                            let non_self: Vec<&ParamSig> = init_sig
+                                .params
+                                .iter()
+                                .enumerate()
+                                .filter(|(idx, p)| !(*idx == 0 && p.name == "self"))
+                                .map(|(_, p)| p)
+                                .collect();
+                            for (i, at) in arg_types.iter().enumerate() {
+                                if let Some(p) = non_self.get(i) {
+                                    let exp = p.ty.substitute(&sm);
+                                    self.validate_assignment_value(
+                                        &c.arguments.args[i],
+                                        at,
+                                        &exp,
+                                        usize::from(c.arguments.args[i].range().start()),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    return PysType::GenericClass(cname, targs);
+                }
+                if let Some(sig) = self.env.lookup_class_method(&cname, "__call__") {
+                    if sig.return_type != PysType::Unknown {
+                        return subst_self(
+                            &sig.return_type.substitute(&sm),
+                            &PysType::GenericClass(cname, targs),
+                        );
+                    }
+                }
+                PysType::GenericClass(cname, targs)
+            }
             PysType::Class(cname) => {
                 let is_ctor = match c.func.as_ref() {
                     Expr::Name(n) => {
@@ -5099,11 +5328,34 @@ impl<'a> TypeChecker<'a> {
                     ),
                     _ => false,
                 };
-                if !is_ctor {
-                    if let Some(sig) = self.env.lookup_class_method(&cname, "__call__") {
-                        if sig.return_type != PysType::Unknown {
-                            return subst_self(&sig.return_type, &PysType::Class(cname));
+                if is_ctor {
+                    if let Some(tps) = self.env.class_type_params.get(&cname).cloned() {
+                        if let Some(init_sig) = self.env.lookup_class_method(&cname, "__init__") {
+                            let non_self: Vec<&ParamSig> = init_sig
+                                .params
+                                .iter()
+                                .enumerate()
+                                .filter(|(idx, p)| !(*idx == 0 && p.name == "self"))
+                                .map(|(_, p)| p)
+                                .collect();
+                            let mut tv_binds = std::collections::HashMap::new();
+                            for (i, at) in arg_types.iter().enumerate() {
+                                if let Some(p) = non_self.get(i) {
+                                    PysType::unify_type_vars(&p.ty, at, &mut tv_binds);
+                                }
+                            }
+                            if !tv_binds.is_empty() {
+                                let inferred: Vec<PysType> = tps
+                                    .iter()
+                                    .map(|tp| tv_binds.get(tp).cloned().unwrap_or(PysType::Any))
+                                    .collect();
+                                return PysType::GenericClass(cname, inferred);
+                            }
                         }
+                    }
+                } else if let Some(sig) = self.env.lookup_class_method(&cname, "__call__") {
+                    if sig.return_type != PysType::Unknown {
+                        return subst_self(&sig.return_type, &PysType::Class(cname));
                     }
                 }
                 PysType::Class(cname)
@@ -5139,6 +5391,15 @@ impl<'a> TypeChecker<'a> {
         rt: &PysType,
         byte_offset: usize,
     ) -> PysType {
+        let lt_u = match lt {
+            PysType::NewType(_, b) => b.as_ref(),
+            other => other,
+        };
+        let rt_u = match rt {
+            PysType::NewType(_, b) => b.as_ref(),
+            other => other,
+        };
+        let (lt, rt) = (lt_u, rt_u);
         if type_contains_any(lt) || type_contains_any(rt) {
             return PysType::Any;
         }
@@ -5407,6 +5668,7 @@ impl<'a> TypeChecker<'a> {
                 "float" => PysType::Float,
                 "bool" => PysType::Bool,
                 "str" => PysType::Str,
+                "LiteralString" => PysType::Str,
                 "bytes" | "bytearray" => PysType::Bytes,
                 "None" => PysType::NoneType,
                 "NoReturn" | "Never" => PysType::Never,
@@ -5545,7 +5807,8 @@ impl<'a> TypeChecker<'a> {
                                 self.resolve_type_expr(&s.slice)
                             }
                         }
-                        "dict" | "Dict" | "Mapping" | "MutableMapping" => {
+                        "dict" | "Dict" | "Mapping" | "MutableMapping" | "DefaultDict"
+                        | "defaultdict" => {
                             if let Expr::Tuple(t) = s.slice.as_ref() {
                                 if t.elts.len() == 2 {
                                     let k = self.resolve_type_expr(&t.elts[0]);
@@ -5603,7 +5866,29 @@ impl<'a> TypeChecker<'a> {
                                 min_params: None,
                             }
                         }
-                        other => PysType::Class(other.to_string()),
+                        "Type" | "type" => PysType::Class("type".to_string()),
+                        other => {
+                            let targs: Vec<PysType> = match s.slice.as_ref() {
+                                Expr::Tuple(t) => {
+                                    t.elts.iter().map(|e| self.resolve_type_expr(e)).collect()
+                                }
+                                single => vec![self.resolve_type_expr(single)],
+                            };
+                            if self.env.classes.contains_key(other)
+                                || self.env.dataclasses.contains_key(other)
+                                || self.env.class_type_params.contains_key(other)
+                            {
+                                PysType::GenericClass(other.to_string(), targs)
+                            } else if let Some(al) = self.env.type_aliases.get(other).cloned() {
+                                if al.contains_type_var() {
+                                    al
+                                } else {
+                                    PysType::GenericClass(other.to_string(), targs)
+                                }
+                            } else {
+                                PysType::GenericClass(other.to_string(), targs)
+                            }
+                        }
                     }
                 } else {
                     PysType::Any
@@ -5680,6 +5965,10 @@ fn subst_self(t: &PysType, recv: &PysType) -> PysType {
             PysType::Dict(Box::new(subst_self(k, recv)), Box::new(subst_self(v, recv)))
         }
         PysType::Tuple(ts) => PysType::Tuple(ts.iter().map(|x| subst_self(x, recv)).collect()),
+        PysType::GenericClass(name, args) => PysType::GenericClass(
+            name.clone(),
+            args.iter().map(|x| subst_self(x, recv)).collect(),
+        ),
         PysType::Union(ts) => PysType::union(ts.iter().map(|x| subst_self(x, recv)).collect()),
         PysType::Awaitable(a) => PysType::Awaitable(Box::new(subst_self(a, recv))),
         other => other.clone(),
@@ -5876,6 +6165,64 @@ fn is_type_alias_annotation(ann: &Expr) -> bool {
         Expr::Attribute(a) => a.attr.as_str() == "TypeAlias",
         _ => false,
     }
+}
+
+fn collect_walrus_names(expr: &Expr, out: &mut HashSet<String>) {
+    match expr {
+        Expr::Named(nm) => {
+            if let Expr::Name(n) = nm.target.as_ref() {
+                out.insert(n.id.to_string());
+            }
+            collect_walrus_names(&nm.value, out);
+        }
+        Expr::BoolOp(b) => {
+            for v in &b.values {
+                collect_walrus_names(v, out);
+            }
+        }
+        Expr::UnaryOp(u) => collect_walrus_names(&u.operand, out),
+        Expr::Compare(c) => {
+            for o in &c.operands {
+                collect_walrus_names(o, out);
+            }
+        }
+        Expr::Call(c) => {
+            collect_walrus_names(&c.func, out);
+            for a in &c.arguments.args {
+                collect_walrus_names(a, out);
+            }
+            for kw in &c.arguments.keywords {
+                collect_walrus_names(&kw.value, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_likely_type_alias_expr_for_name(lhs: &str, expr: &Expr) -> bool {
+    if lhs.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+        if let Expr::Name(rhs) = expr {
+            if matches!(
+                rhs.id.as_str(),
+                "int"
+                    | "float"
+                    | "bool"
+                    | "str"
+                    | "bytes"
+                    | "bytearray"
+                    | "list"
+                    | "dict"
+                    | "set"
+                    | "frozenset"
+                    | "tuple"
+                    | "object"
+                    | "Any"
+            ) {
+                return true;
+            }
+        }
+    }
+    is_likely_type_alias_expr(expr)
 }
 
 fn is_likely_type_alias_expr(expr: &Expr) -> bool {

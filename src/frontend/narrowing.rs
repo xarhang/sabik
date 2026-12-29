@@ -40,6 +40,11 @@ fn lookup_attr_key_type(key: &str, env: &TypeEnv) -> Option<PysType> {
     let obj_ty = env.lookup(obj_name)?.ty.clone();
     match obj_ty {
         PysType::Class(cname) => env.lookup_class_attr(&cname, attr_name).cloned(),
+        PysType::GenericClass(cname, args) => {
+            let sm = env.generic_subst_map(&cname, &args);
+            env.lookup_class_attr(&cname, attr_name)
+                .map(|t| t.substitute(&sm))
+        }
         PysType::Object(shape) => shape.get_field(attr_name).map(|f| f.ty.clone()),
         PysType::Protocol(proto) => proto.attrs.get(attr_name).cloned(),
         _ => None,
@@ -277,6 +282,58 @@ pub fn extract_narrowing(expr: &Expr, env: &TypeEnv) -> NarrowingFacts {
             out
         }
         Expr::Compare(c) if c.ops.len() == 1 && c.operands.len() == 2 => {
+            // Literal narrowing: `x in ("full", "short")` / `x == "full"`
+            match c.ops[0] {
+                CmpOp::In => {
+                    if let Some(key) = target_key(&c.operands[0]) {
+                        if lookup_attr_key_type(&key, env).is_some() {
+                            let elts: Option<&[Expr]> = match &c.operands[1] {
+                                Expr::Tuple(t) => Some(&t.elts),
+                                Expr::List(l) => Some(&l.elts),
+                                Expr::Set(s) => Some(&s.elts),
+                                _ => None,
+                            };
+                            if let Some(elts) = elts {
+                                if let Some(vals) =
+                                    elts.iter().map(literal_value).collect::<Option<Vec<_>>>()
+                                {
+                                    if !vals.is_empty() {
+                                        return NarrowingFacts {
+                                            when_true: vec![(key, PysType::Literal(vals))],
+                                            when_false: vec![],
+                                        };
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                CmpOp::Eq => {
+                    let lit_eq = match (&c.operands[0], &c.operands[1]) {
+                        (lhs, rhs) if !matches!(rhs, Expr::NoneLiteral(_)) => {
+                            if let (Some(key), Some(lit)) = (target_key(lhs), literal_value(rhs)) {
+                                Some((key, lit))
+                            } else if let (Some(lit), Some(key)) =
+                                (literal_value(lhs), target_key(rhs))
+                            {
+                                Some((key, lit))
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some((key, lit)) = lit_eq {
+                        if lookup_attr_key_type(&key, env).is_some() {
+                            return NarrowingFacts {
+                                when_true: vec![(key, PysType::Literal(vec![lit]))],
+                                when_false: vec![],
+                            };
+                        }
+                    }
+                }
+                _ => {}
+            }
             let var_name_owned = match (&c.operands[0], &c.operands[1]) {
                 (lhs, Expr::NoneLiteral(_)) => target_key(lhs),
                 (Expr::NoneLiteral(_), rhs) => target_key(rhs),
