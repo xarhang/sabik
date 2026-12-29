@@ -444,6 +444,39 @@ impl StubLoader {
                                     }
                                 }
                             }
+                            for (k, fs) in &dep_stub.functions {
+                                if !k.starts_with('_') {
+                                    stub.functions
+                                        .entry(k.clone())
+                                        .or_insert_with(|| fs.clone());
+                                }
+                            }
+                            for (k, ovs) in &dep_stub.overloads {
+                                if !k.starts_with('_') {
+                                    stub.overloads
+                                        .entry(k.clone())
+                                        .or_insert_with(|| ovs.clone());
+                                }
+                            }
+                            for (k, vt) in &dep_stub.variables {
+                                if !k.starts_with('_') {
+                                    stub.variables
+                                        .entry(k.clone())
+                                        .or_insert_with(|| vt.clone());
+                                }
+                            }
+                            for (k, dc) in &dep_stub.dataclasses {
+                                if !k.starts_with('_') {
+                                    stub.dataclasses
+                                        .entry(k.clone())
+                                        .or_insert_with(|| dc.clone());
+                                }
+                            }
+                            for (k, ev) in &dep_stub.enums {
+                                if !k.starts_with('_') {
+                                    stub.enums.entry(k.clone()).or_insert_with(|| ev.clone());
+                                }
+                            }
                             continue;
                         }
                         if let Some(sh) = dep_stub.interfaces.get(orig) {
@@ -708,6 +741,22 @@ impl StubLoader {
 
         for stmt in &flat_stmts {
             match stmt {
+                Stmt::Import(imp) => {
+                    for alias in &imp.names {
+                        let mod_name = alias.name.to_string();
+                        let bind =
+                            alias
+                                .asname
+                                .as_ref()
+                                .map(|a| a.to_string())
+                                .unwrap_or_else(|| {
+                                    mod_name.split('.').next().unwrap_or(&mod_name).to_string()
+                                });
+                        stub.variables
+                            .entry(bind)
+                            .or_insert(PysType::Module(mod_name));
+                    }
+                }
                 Stmt::ImportFrom(imp) => {
                     let dep_name = imp
                         .module
@@ -775,6 +824,10 @@ impl StubLoader {
                                 let ty = quick_resolve_type(&a.value, &[]);
                                 sig_buf.push_str(&format!("type {}={};", n.id, ty));
                                 stub.type_aliases.insert(n.id.to_string(), ty);
+                            } else {
+                                stub.variables
+                                    .entry(n.id.to_string())
+                                    .or_insert(PysType::Any);
                             }
                         }
                     }
@@ -1328,6 +1381,7 @@ fn quick_resolve_type_d(expr: &Expr, type_params: &[String], depth: usize) -> Py
                 "i64_array" => PysType::I64Array,
                 "f64_array" => PysType::F64Array,
                 "Any" => PysType::Any,
+                "AnyStr" => PysType::TypeVar("AnyStr".to_string()),
                 "Self" => PysType::SelfType,
                 "list" | "List" => PysType::List(Box::new(PysType::Any)),
                 "set" | "Set" | "frozenset" | "FrozenSet" | "AbstractSet" | "MutableSet" => {
@@ -1529,6 +1583,7 @@ fn quick_resolve_type_d(expr: &Expr, type_params: &[String], depth: usize) -> Py
 fn extract_base_class_name(base: &Expr) -> Option<String> {
     let raw = match base {
         Expr::Name(n) => n.id.as_str(),
+        Expr::Attribute(a) => a.attr.as_str(),
         Expr::Subscript(s) => match s.value.as_ref() {
             Expr::Name(n) => n.id.as_str(),
             Expr::Attribute(a) => a.attr.as_str(),

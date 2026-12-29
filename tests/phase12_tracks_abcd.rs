@@ -1327,3 +1327,120 @@ s: str = b.value
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn round8_principled_real_world_polish_and_soundness() {
+    let dir = temp_dir("round8_polish");
+
+    // 2-hop star re-export package: core.py -> mid.py (`from .core import *`) -> app.py
+    let pkg = dir.join("star_pkg");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::write(pkg.join("__init__.py"), "").unwrap();
+    std::fs::write(
+        pkg.join("core.py"),
+        "import warnings\nQUOTED = 'q'\ndef make_val(x: int) -> int:\n    return x + 1\n",
+    )
+    .unwrap();
+    std::fs::write(pkg.join("mid.py"), "from .core import *\n").unwrap();
+
+    let pos_src = r#"import collections
+import datetime
+from typing import AnyStr, TYPE_CHECKING, get_args
+from star_pkg.mid import *
+
+# Outer-scope unannotated int += float and bool += int widening
+def score(flag: bool) -> float:
+    total = 0
+    if flag:
+        total += 0.5
+    count = False
+    if flag:
+        count += 1
+    return total + count
+
+# PEP 484 static evaluation of `if TYPE_CHECKING:` skips runtime `else:` branch
+if TYPE_CHECKING:
+    Word = str
+else:
+    class Word:
+        pass
+
+def take_word(w: Word) -> str:
+    return w
+
+w_ok: str = take_word("hello")
+
+# datetime.now(tz=None), AnyStr, get_args
+now = datetime.datetime.now(datetime.timezone.utc)
+
+def id_anystr(s: AnyStr) -> AnyStr:
+    return s
+
+anystr_ok: str = id_anystr("abc")
+_args = get_args(int)
+
+# Standard binary ops: str * bool, VarTuple + VarTuple, list + (list | list)
+def binop_helpers(b: bool, t1: tuple[str, ...], t2: tuple[str, ...], a: list[str], c: list[int] | list[str]) -> int:
+    s: str = "x" * b
+    t3: tuple[str, ...] = t1 + t2
+    xs = a + c
+    return len(s) + len(t3) + len(xs)
+
+# Attribute base class & alias base class
+class FreezableDict(collections.defaultdict):
+    pass
+
+_DictBase = collections.UserDict
+
+class PdfDict(_DictBase):
+    pass
+
+def read_sub(fd: FreezableDict, pd: PdfDict) -> object:
+    return (fd["k"], pd["k"])
+
+# 2-hop star re-export (constant, function, imported module)
+def use_star() -> int:
+    _w = warnings
+    _q = QUOTED
+    return make_val(41)
+"#;
+    let pos_file = pkg.join("app.py");
+    std::fs::write(&pos_file, pos_src).unwrap();
+    let r_pos = compile_source(&pos_file, pos_src, true);
+    assert!(
+        r_pos.diagnostics.is_empty(),
+        "expected zero strict errors in round8 app.py, got:\n{:#?}",
+        r_pos.diagnostics
+    );
+
+    // Negative soundness tests
+    let neg_cases = [
+        (
+            "explicit_int_inner_augassign_float.py",
+            "def f(flag: bool) -> int:\n    x: int = 0\n    if flag:\n        x += 0.5\n    return x\n",
+        ),
+        (
+            "explicit_bool_inner_augassign_int.py",
+            "def f(flag: bool) -> bool:\n    b: bool = False\n    if flag:\n        b += 1\n    return b\n",
+        ),
+        (
+            "list_add_list_or_none.py",
+            "def f(a: list[int], b: list[int] | None) -> list[int]:\n    return a + b\n",
+        ),
+        (
+            "plain_class_subscript_still_rejected.py",
+            "class Plain:\n    pass\ndef f(p: Plain) -> object:\n    return p['k']\n",
+        ),
+    ];
+    for (fname, src) in neg_cases {
+        let p = dir.join(fname);
+        std::fs::write(&p, src).unwrap();
+        let r = compile_source(&p, src, true);
+        assert!(
+            !r.diagnostics.is_empty(),
+            "expected strict error for negative soundness case {fname}, got none"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -441,6 +441,11 @@ impl PysType {
             (PysType::Dict(k1, v1), PysType::Dict(k2, v2)) => {
                 k1.is_assignable_to(k2) && v1.is_assignable_to(v2)
             }
+            (PysType::VarTuple(_), PysType::Tuple(b)) | (PysType::Tuple(_), PysType::Tuple(b))
+                if b.len() == 1 && matches!(b[0], PysType::TypeVar(_)) =>
+            {
+                true
+            }
             (PysType::Tuple(a), PysType::Tuple(b)) => {
                 a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.is_assignable_to(y))
             }
@@ -841,6 +846,15 @@ impl TypeEnv {
             "cast",
             "assert_type",
             "reveal_type",
+            "AnyStr",
+            "get_args",
+            "get_origin",
+            "get_type_hints",
+            "is_typeddict",
+            "assert_never",
+            "NamedTuple",
+            "SupportsRound",
+            "SupportsComplex",
             "TYPE_CHECKING",
             "TypeVarTuple",
             "Unpack",
@@ -1243,6 +1257,11 @@ impl TypeEnv {
                 }
                 true
             }
+            (PysType::VarTuple(_), PysType::Tuple(b)) | (PysType::Tuple(_), PysType::Tuple(b))
+                if b.len() == 1 && matches!(b[0], PysType::TypeVar(_)) =>
+            {
+                true
+            }
             (PysType::Tuple(a), PysType::Tuple(b)) => {
                 a.len() == b.len()
                     && a.iter()
@@ -1437,5 +1456,15 @@ impl TypeEnv {
 
     pub fn lookup_current_scope(&self, name: &str) -> Option<&VarBinding> {
         self.scopes.last().and_then(|s| s.get(name))
+    }
+
+    pub fn update_existing_var(&mut self, name: &str, new_ty: PysType) -> bool {
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(b) = scope.get_mut(name) {
+                b.ty = new_ty;
+                return true;
+            }
+        }
+        false
     }
 }

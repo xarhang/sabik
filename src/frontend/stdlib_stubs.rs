@@ -513,7 +513,10 @@ pub fn builtin_stdlib_stub(module_name: &str) -> Option<ModuleExportStub> {
             insert_method(
                 &mut dt_methods,
                 "now",
-                vec![p("cls", PysType::Class("datetime".to_string()), false)],
+                vec![
+                    p("cls", PysType::Class("datetime".to_string()), false),
+                    p("tz", PysType::Any, true),
+                ],
                 PysType::Class("datetime".to_string()),
                 MethodKind::ClassMethod,
             );
