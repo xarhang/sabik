@@ -411,6 +411,76 @@ function startLsp(context) {
         }
         return edit;
       },
+    }),
+    vscode.languages.registerDocumentFormattingEditProvider("sabik", {
+      async provideDocumentFormattingEdits(doc) {
+        const res = await sendRequest("textDocument/formatting", {
+          textDocument: { uri: doc.uri.toString() },
+          options: { tabSize: 4, insertSpaces: true },
+        });
+        if (!Array.isArray(res)) {
+          return [];
+        }
+        return res.map(
+          (te) =>
+            new vscode.TextEdit(
+              new vscode.Range(
+                te.range.start.line,
+                te.range.start.character,
+                te.range.end.line,
+                te.range.end.character
+              ),
+              te.newText || ""
+            )
+        );
+      },
+    }),
+    vscode.languages.registerInlayHintsProvider("sabik", {
+      async provideInlayHints(doc, range) {
+        const res = await sendRequest("textDocument/inlayHint", {
+          textDocument: { uri: doc.uri.toString() },
+          range: {
+            start: { line: range.start.line, character: range.start.character },
+            end: { line: range.end.line, character: range.end.character },
+          },
+        });
+        if (!Array.isArray(res)) {
+          return [];
+        }
+        return res.map((h) => {
+          const hint = new vscode.InlayHint(
+            new vscode.Position(h.position.line, h.position.character),
+            h.label || "",
+            vscode.InlayHintKind.Type
+          );
+          hint.paddingLeft = Boolean(h.paddingLeft);
+          return hint;
+        });
+      },
+    }),
+    vscode.languages.registerReferenceProvider("sabik", {
+      async provideReferences(doc, position, context) {
+        const res = await sendRequest("textDocument/references", {
+          textDocument: { uri: doc.uri.toString() },
+          position: { line: position.line, character: position.character },
+          context: { includeDeclaration: Boolean(context?.includeDeclaration) },
+        });
+        if (!Array.isArray(res)) {
+          return [];
+        }
+        return res.map(
+          (loc) =>
+            new vscode.Location(
+              vscode.Uri.parse(loc.uri),
+              new vscode.Range(
+                loc.range.start.line,
+                loc.range.start.character,
+                loc.range.end.line,
+                loc.range.end.character
+              )
+            )
+        );
+      },
     })
   );
 }

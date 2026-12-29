@@ -620,6 +620,9 @@ pub fn handle_lsp_message(msg: &Value, state: &mut LspState) -> Vec<Value> {
                     "codeActionProvider": true,
                     "definitionProvider": true,
                     "documentSymbolProvider": true,
+                    "documentFormattingProvider": true,
+                    "inlayHintProvider": true,
+                    "referencesProvider": true,
                     "signatureHelpProvider": {
                         "triggerCharacters": ["(", ","]
                     },
@@ -812,6 +815,39 @@ pub fn handle_lsp_message(msg: &Value, state: &mut LspState) -> Vec<Value> {
             let char_0 = params["position"]["character"].as_u64().unwrap_or(0) as usize;
             let new_name = params["newName"].as_str().unwrap_or("");
             let result = resolve_rename(uri, line_0, char_0, new_name, state);
+            vec![json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": result
+            })]
+        }
+        "textDocument/formatting" => {
+            let uri = params["textDocument"]["uri"].as_str().unwrap_or("");
+            let result = resolve_formatting(uri, state);
+            vec![json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": result
+            })]
+        }
+        "textDocument/inlayHint" => {
+            let uri = params["textDocument"]["uri"].as_str().unwrap_or("");
+            let range = &params["range"];
+            let result = resolve_inlay_hints(uri, range, state);
+            vec![json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": result
+            })]
+        }
+        "textDocument/references" => {
+            let uri = params["textDocument"]["uri"].as_str().unwrap_or("");
+            let line_0 = params["position"]["line"].as_u64().unwrap_or(0) as usize;
+            let char_0 = params["position"]["character"].as_u64().unwrap_or(0) as usize;
+            let include_decl = params["context"]["includeDeclaration"]
+                .as_bool()
+                .unwrap_or(true);
+            let result = resolve_references(uri, line_0, char_0, include_decl, state);
             vec![json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -1159,6 +1195,164 @@ fn find_ident_ranges_in_text(text: &str, ident: &str) -> Vec<(usize, usize, usiz
         }
     }
     edits
+}
+
+fn resolve_formatting(uri: &str, state: &LspState) -> Value {
+    let Some(text) = state.documents.get(uri) else {
+        return json!([]);
+    };
+    let formatted = crate::backend_py::formatter::format_pys_source(text);
+    if formatted == *text {
+        return json!([]);
+    }
+    let (end_line, end_char_u16) = if text.is_empty() {
+        (0usize, 0usize)
+    } else if text.ends_with('\n') {
+        let count = text.split('\n').count();
+        (count.saturating_sub(1), 0usize)
+    } else {
+        let lines: Vec<&str> = text.split('\n').collect();
+        let last_idx = lines.len().saturating_sub(1);
+        let last_line = lines[last_idx]
+            .strip_suffix('\r')
+            .unwrap_or(lines[last_idx]);
+        let u16_len: usize = last_line.chars().map(|c| c.len_utf16()).sum();
+        (last_idx, u16_len)
+    };
+    json!([
+        {
+            "range": {
+                "start": { "line": 0, "character": 0 },
+                "end": { "line": end_line, "character": end_char_u16 }
+            },
+            "newText": formatted
+        }
+    ])
+}
+
+fn resolve_inlay_hints(uri: &str, range: &Value, state: &LspState) -> Value {
+    let Some(cached) = state.cache.get(uri) else {
+        return json!([]);
+    };
+    let Some(explain) = &cached.explain else {
+        return json!([]);
+    };
+    let Some(text) = state.documents.get(uri) else {
+        return json!([]);
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let start_line = range["start"]["line"].as_u64().unwrap_or(0) as usize;
+    let end_line = range["end"]["line"].as_u64().unwrap_or(u64::MAX) as usize;
+    let mut hints = Vec::new();
+    for f in &explain.functions {
+        let line_0 = f.line.saturating_sub(1);
+        if line_0 < start_line || line_0 > end_line {
+            continue;
+        }
+        let Some(line_text) = lines.get(line_0) else {
+            continue;
+        };
+        let end_u16: usize = line_text.chars().map(|c| c.len_utf16()).sum();
+        let badge = match f.tier {
+            crate::ir::analysis::ExecTier::NativeSimdNogil => "⚡ native-simd",
+            crate::ir::analysis::ExecTier::NativeScalar => "⚡ native-scalar",
+            crate::ir::analysis::ExecTier::PythonZeroCost => "🐍 zero-cost-py",
+            crate::ir::analysis::ExecTier::PythonFallback => "🐍 python",
+        };
+        let label = format!("  {badge} [{}]", f.effects.join(", "));
+        hints.push(json!({
+            "position": { "line": line_0, "character": end_u16 },
+            "label": label,
+            "kind": 1,
+            "paddingLeft": true
+        }));
+    }
+    Value::Array(hints)
+}
+
+fn resolve_references(
+    uri: &str,
+    line_0: usize,
+    utf16_col: usize,
+    include_declaration: bool,
+    state: &LspState,
+) -> Value {
+    let Some(text) = state.documents.get(uri) else {
+        return json!([]);
+    };
+    let Some(ident) = ident_at_position(text, line_0, utf16_col) else {
+        return json!([]);
+    };
+    if is_keyword_or_builtin(&ident) {
+        return json!([]);
+    }
+    let decl_pos: Option<(usize, usize)> = state
+        .cache
+        .get(uri)
+        .and_then(|c| c.symbol_defs.get(&ident).copied());
+
+    let mut targets: Vec<(String, String)> = Vec::new();
+    targets.push((uri.to_string(), text.clone()));
+    let mut seen_uris: HashSet<String> = HashSet::new();
+    seen_uris.insert(uri.to_string());
+    for (other_uri, other_text) in &state.documents {
+        if seen_uris.insert(other_uri.clone()) {
+            targets.push((other_uri.clone(), other_text.clone()));
+        }
+    }
+    // Also search local imported `.pys` files on disk if not already open
+    if let Some(cached) = state.cache.get(uri) {
+        let base_path = uri_to_path(uri);
+        if let Some(parent) = base_path.parent() {
+            let (project_root, _) = discover_project(&base_path);
+            let loader = StubLoader::new(parent.to_path_buf(), project_root);
+            for mod_name in &cached.imported_modules {
+                if let Some(dep_path) = loader.find_local_pys_file(mod_name) {
+                    let dep_uri = path_to_uri(&dep_path);
+                    if seen_uris.insert(dep_uri.clone()) {
+                        if let Ok(dep_src) = std::fs::read_to_string(&dep_path) {
+                            targets.push((dep_uri, dep_src));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut locs = Vec::new();
+    for (t_uri, t_text) in targets {
+        let lines: Vec<&str> = t_text.lines().collect();
+        let mut skipped_decl = false;
+        for (l, s, e) in find_ident_ranges_in_text(&t_text, &ident) {
+            let Some(line_str) = lines.get(l) else {
+                continue;
+            };
+            if !include_declaration && !skipped_decl && t_uri == uri {
+                if let Some((dl, dc)) = decl_pos {
+                    if l == dl.saturating_sub(1) {
+                        let trimmed = line_str.trim_start();
+                        let is_header = trimmed.starts_with("def ")
+                            || trimmed.starts_with("async def ")
+                            || trimmed.starts_with("class ");
+                        if s == dc.saturating_sub(1) || (is_header && s >= dc.saturating_sub(1)) {
+                            skipped_decl = true;
+                            continue;
+                        }
+                    }
+                }
+            }
+            let su = char_idx_to_utf16_col(line_str, s);
+            let eu = char_idx_to_utf16_col(line_str, e);
+            locs.push(json!({
+                "uri": t_uri,
+                "range": {
+                    "start": { "line": l, "character": su },
+                    "end": { "line": l, "character": eu }
+                }
+            }));
+        }
+    }
+    Value::Array(locs)
 }
 
 fn resolve_prepare_rename(uri: &str, line_0: usize, utf16_col: usize, state: &LspState) -> Value {

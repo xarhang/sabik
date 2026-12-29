@@ -1193,7 +1193,8 @@ for tc in ['b', 'h', 'i', 'f']:
         print("tc_err", tc, type(e).__name__)
 
 try:
-    write_i(bytes(32), 4)
+    ro_raw: Any = bytes(32)
+    write_i(ro_raw, 4)
     print("ro_bytes_ok")
 except Exception as e:
     print("ro_bytes_err", type(e).__name__)

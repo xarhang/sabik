@@ -1,5 +1,5 @@
 use crate::backend_py::transformer::TransformedPython;
-use crate::codegen::abi::{NativeFuncSpec, NativeType};
+use crate::codegen::abi::{tuple_c_tag, NativeFuncSpec, NativeType};
 use crate::codegen::compiler::CompiledArtifact;
 use crate::ir::hir::HirModule;
 use crate::source_map::SourceMap;
@@ -29,8 +29,10 @@ fn ctypes_for_param(ty: &NativeType) -> String {
         NativeType::Bool => "_pys_ct.c_bool".to_string(),
         NativeType::Void => "None".to_string(),
         NativeType::StrView => "_PysStrView".to_string(),
+        NativeType::SliceU8 => "_PysSliceU8".to_string(),
         NativeType::SliceI64 | NativeType::ListI64 => "_PysSliceI64".to_string(),
         NativeType::SliceF64 | NativeType::ListF64 => "_PysSliceF64".to_string(),
+        NativeType::Tuple(elems) => format!("_PysTuple_{}", tuple_c_tag(elems)),
         NativeType::Struct(sh) | NativeType::StructVal(sh) => {
             format!("_pys_ct.POINTER(_PysStruct_{})", py_safe_ident(&sh.name))
         }
@@ -76,6 +78,8 @@ class _PysTrapInfo(_pys_ct.Structure):
     _fields_ = [("status", _pys_ct.c_int32), ("pys_line", _pys_ct.c_uint32), ("pys_col", _pys_ct.c_uint32)]
 class _PysStrView(_pys_ct.Structure):
     _fields_ = [("data", _pys_ct.c_void_p), ("len", _pys_ct.c_size_t)]
+class _PysSliceU8(_pys_ct.Structure):
+    _fields_ = [("data", _pys_ct.c_void_p), ("len", _pys_ct.c_size_t)]
 class _PysSliceI64(_pys_ct.Structure):
     _fields_ = [("data", _pys_ct.c_void_p), ("len", _pys_ct.c_size_t)]
 class _PysSliceF64(_pys_ct.Structure):
@@ -99,6 +103,9 @@ def _pys_buf_ptr(obj, slice_cls, expected_kind, writable):
         elif expected_kind == "f64":
             if obj.itemsize != 8 or tc != "d":
                 raise TypeError(f"Expected 64-bit float buffer (itemsize=8), got format={tc!r} itemsize={obj.itemsize}")
+        elif expected_kind == "u8":
+            if obj.itemsize != 1 or tc not in ("B", "b", "c"):
+                raise TypeError(f"Expected byte buffer (itemsize=1), got format={tc!r} itemsize={obj.itemsize}")
         ptr, n = obj.buffer_info()
         return slice_cls(ptr, n), obj
     mv = memoryview(obj)
@@ -111,6 +118,9 @@ def _pys_buf_ptr(obj, slice_cls, expected_kind, writable):
     elif expected_kind == "f64":
         if mv.itemsize != 8 or fmt != "d":
             raise TypeError(f"Expected 64-bit float buffer (itemsize=8), got format={mv.format!r} itemsize={mv.itemsize}")
+    elif expected_kind == "u8":
+        if mv.itemsize != 1 or fmt not in ("B", "b", "c"):
+            raise TypeError(f"Expected byte buffer (itemsize=1), got format={mv.format!r} itemsize={mv.itemsize}")
     if writable and mv.readonly:
         raise TypeError("Cannot pass read-only buffer to a mutating native function")
     if not mv.c_contiguous:
@@ -154,6 +164,7 @@ def _pys_list_to_slice(obj, slice_cls, expected_kind):
     );
 
     let mut emitted_structs = BTreeSet::new();
+    let mut emitted_tuples = BTreeSet::new();
     for (spec, _) in compiled_pairs {
         let mut type_refs: Vec<&NativeType> = spec.params.iter().map(|p| &p.ty).collect();
         type_refs.push(&spec.ret);
@@ -183,6 +194,27 @@ def _pys_list_to_slice(obj, slice_cls, expected_kind):
                         fs = fields.join(", ")
                     ));
                 }
+            } else if let NativeType::Tuple(elems) = ty {
+                let tag = tuple_c_tag(elems);
+                if emitted_tuples.insert(tag.clone()) {
+                    let fields: Vec<String> = elems
+                        .iter()
+                        .enumerate()
+                        .map(|(fi, e)| {
+                            let ct = match e {
+                                NativeType::I64 => "_pys_ct.c_int64",
+                                NativeType::F64 => "_pys_ct.c_double",
+                                NativeType::Bool => "_pys_ct.c_bool",
+                                _ => "_pys_ct.c_int64",
+                            };
+                            format!("(\"_f{fi}\", {ct})")
+                        })
+                        .collect();
+                    out.push_str(&format!(
+                        "class _PysTuple_{tag}(_pys_ct.Structure):\n    _fields_ = [{}]\n",
+                        fields.join(", ")
+                    ));
+                }
             }
         }
     }
@@ -205,6 +237,7 @@ def _pys_list_to_slice(obj, slice_cls, expected_kind):
                 NativeType::I64
                     | NativeType::F64
                     | NativeType::Bool
+                    | NativeType::SliceU8
                     | NativeType::SliceI64
                     | NativeType::SliceF64
                     | NativeType::ListI64
@@ -218,6 +251,7 @@ def _pys_list_to_slice(obj, slice_cls, expected_kind):
                 | NativeType::F64
                 | NativeType::Bool
                 | NativeType::Void
+                | NativeType::Tuple(_)
                 | NativeType::Struct(_)
                 | NativeType::StructVal(_)
         );
@@ -262,6 +296,14 @@ def _pys_list_to_slice(obj, slice_cls, expected_kind):
                         n = p.name
                     ));
                     call_args.push(format!("_sv_{}", p.name));
+                }
+                NativeType::SliceU8 => {
+                    let writable = if p.mutates { "True" } else { "False" };
+                    out.push_str(&format!(
+                        "        _sl_{n}, _ka_{n} = _pys_buf_ptr({n}, _PysSliceU8, \"u8\", {writable})\n        if _sl_{n} is None: return _fb({all_params})\n        _keepalive.append(_ka_{n})\n",
+                        n = p.name
+                    ));
+                    call_args.push(format!("_sl_{}", p.name));
                 }
                 NativeType::SliceI64 => {
                     let writable = if p.mutates { "True" } else { "False" };
@@ -348,7 +390,7 @@ def _pys_list_to_slice(obj, slice_cls, expected_kind):
                     ));
                     call_args.push(format!("_slst_{}", p.name));
                 }
-                NativeType::Void => {}
+                NativeType::Void | NativeType::Tuple(_) => {}
             }
         }
         call_args.push("_pys_ct.byref(_trap)".to_string());
@@ -382,6 +424,16 @@ def _pys_list_to_slice(obj, slice_cls, expected_kind):
             out.push_str(&format!(
                 "        return {{{}}}\n    _wrapper.__name__ = _fb.__name__\n    _wrapper.__doc__ = _fb.__doc__\n    return _wrapper\n",
                 entries.join(", ")
+            ));
+        } else if let NativeType::Tuple(elems) = &spec.ret {
+            let entries: Vec<String> = (0..elems.len()).map(|fi| format!("_res._f{fi}")).collect();
+            let tup_expr = if entries.len() == 1 {
+                format!("({},)", entries[0])
+            } else {
+                format!("({})", entries.join(", "))
+            };
+            out.push_str(&format!(
+                "        return {tup_expr}\n    _wrapper.__name__ = _fb.__name__\n    _wrapper.__doc__ = _fb.__doc__\n    return _wrapper\n"
             ));
         } else {
             out.push_str("        return _res\n    _wrapper.__name__ = _fb.__name__\n    _wrapper.__doc__ = _fb.__doc__\n    return _wrapper\n");

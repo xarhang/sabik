@@ -18,6 +18,7 @@ on:
           - fuzz_codegen_cpp
           - fuzz_lsp_stateful
           - fuzz_mcp_jsonrpc
+          - fuzz_transformer_effects
       seconds:
         description: "Seconds per cargo-fuzz target (clamped to 30..2700)"
         required: false
@@ -57,10 +58,10 @@ jobs:
           INPUT_TARGET: ${{ inputs.target }}
         run: |
           if [ "$EVENT_NAME" = "schedule" ] || [ -z "$INPUT_TARGET" ] || [ "$INPUT_TARGET" = "all" ]; then
-            echo 'targets=["fuzz_frontend_fmt","fuzz_codegen_cpp","fuzz_lsp_stateful","fuzz_mcp_jsonrpc"]' >> "$GITHUB_OUTPUT"
+            echo 'targets=["fuzz_frontend_fmt","fuzz_codegen_cpp","fuzz_lsp_stateful","fuzz_mcp_jsonrpc","fuzz_transformer_effects"]' >> "$GITHUB_OUTPUT"
           else
             case "$INPUT_TARGET" in
-              fuzz_frontend_fmt|fuzz_codegen_cpp|fuzz_lsp_stateful|fuzz_mcp_jsonrpc)
+              fuzz_frontend_fmt|fuzz_codegen_cpp|fuzz_lsp_stateful|fuzz_mcp_jsonrpc|fuzz_transformer_effects)
                 echo "targets=[\"$INPUT_TARGET\"]" >> "$GITHUB_OUTPUT"
                 ;;
               *)

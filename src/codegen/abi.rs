@@ -8,13 +8,28 @@ pub enum NativeType {
     Bool,
     Void,
     StrView,
+    SliceU8,
     SliceI64,
     SliceF64,
     ListI64,
     ListF64,
+    Tuple(Vec<NativeType>),
     Struct(ObjectShape),
     StructVal(ObjectShape),
     SliceStruct(ObjectShape),
+}
+
+pub fn tuple_c_tag(elems: &[NativeType]) -> String {
+    elems
+        .iter()
+        .map(|e| match e {
+            NativeType::I64 => "i64",
+            NativeType::F64 => "f64",
+            NativeType::Bool => "b",
+            _ => "x",
+        })
+        .collect::<Vec<_>>()
+        .join("_")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,6 +88,11 @@ struct PysTrapInfo {
 
 struct PysStrView {
     const char* data;
+    size_t len;
+};
+
+struct PysSliceU8 {
+    uint8_t* data;
     size_t len;
 };
 

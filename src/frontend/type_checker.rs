@@ -2924,6 +2924,12 @@ impl<'a> TypeChecker<'a> {
                     }
                     return PysType::F64Array;
                 }
+                "bytes" | "bytearray" => {
+                    for arg in &c.arguments.args {
+                        self.infer_expr(arg, None);
+                    }
+                    return PysType::Bytes;
+                }
                 "abs" => {
                     if let Some(arg) = c.arguments.args.first() {
                         return self.infer_expr(arg, None);
@@ -3807,7 +3813,7 @@ impl<'a> TypeChecker<'a> {
                 "float" => PysType::Float,
                 "bool" => PysType::Bool,
                 "str" => PysType::Str,
-                "bytes" => PysType::Bytes,
+                "bytes" | "bytearray" => PysType::Bytes,
                 "None" => PysType::NoneType,
                 "Any" => PysType::Any,
                 "Self" => PysType::SelfType,
@@ -3851,9 +3857,14 @@ impl<'a> TypeChecker<'a> {
                         }
                         "set" | "Set" => PysType::Set(Box::new(self.resolve_type_expr(&s.slice))),
                         "Optional" => PysType::optional(self.resolve_type_expr(&s.slice)),
-                        "Final" | "Required" | "NotRequired" | "Unpack" => {
-                            self.resolve_type_expr(&s.slice)
-                        }
+                        "Final" | "Required" | "NotRequired" | "Unpack" | "ClassVar"
+                        | "InitVar" => self.resolve_type_expr(&s.slice),
+                        "Annotated" => match s.slice.as_ref() {
+                            Expr::Tuple(t) if !t.elts.is_empty() => {
+                                self.resolve_type_expr(&t.elts[0])
+                            }
+                            other => self.resolve_type_expr(other),
+                        },
                         "AsyncGenerator" | "AsyncIterable" | "AsyncIterator" => {
                             let y = match s.slice.as_ref() {
                                 Expr::Tuple(t) if !t.elts.is_empty() => {

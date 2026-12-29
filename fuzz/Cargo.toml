@@ -42,3 +42,10 @@ path = "fuzz_targets/fuzz_mcp_jsonrpc.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_transformer_effects"
+path = "fuzz_targets/fuzz_transformer_effects.rs"
+test = false
+doc = false
+bench = false

@@ -114,7 +114,7 @@ pub fn analyze_hir_regions(
         for p in &hf.sig.params {
             match &p.ty {
                 PysType::Int | PysType::Float | PysType::Bool | PysType::Str => {}
-                PysType::I64Array | PysType::F64Array => {
+                PysType::I64Array | PysType::F64Array | PysType::Bytes => {
                     uses_buffer_or_struct = true;
                 }
                 PysType::Object(shape) if shape.is_all_native_scalars() => {
@@ -145,7 +145,13 @@ pub fn analyze_hir_regions(
         let ret_native = matches!(
             hf.sig.return_type,
             PysType::Int | PysType::Float | PysType::Bool | PysType::NoneType
-        ) || matches!(&hf.sig.return_type, PysType::Object(s) if s.is_all_native_scalars());
+        ) || matches!(&hf.sig.return_type, PysType::Object(s) if s.is_all_native_scalars())
+            || matches!(
+                &hf.sig.return_type,
+                PysType::Tuple(ts)
+                    if (1..=8).contains(&ts.len())
+                        && ts.iter().all(|t| matches!(t, PysType::Int | PysType::Float | PysType::Bool))
+            );
 
         // Per-subgraph independent hash so editing `main()` never recompiles untouched kernels
         let body_slice = &original_source

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Documentation — Sabik (sabik)</title>
-  <meta name="description" content="Complete reference for Sabik (sabik): installation, .pys syntax, type checking, C++20 hot-loop compiler, 17 CLI commands, E001-E012 error codes, MCP server, LSP, and cross-OS sandbox security model.">
+  <meta name="description" content="Complete reference for Sabik (sabik): installation, .pys syntax, type checking, C++20 hot-loop compiler, 18 CLI commands, E001-E012 error codes, MCP server, LSP, and cross-OS sandbox security model.">
   <link rel="canonical" href="https://xarhang.github.io/sabik/docs/">
   <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
   <meta property="og:type" content="article">
@@ -62,7 +62,7 @@
         <li><a href="#language">2. .pys Language Guide</a></li>
         <li><a href="#capabilities">3. @pure, @allow &amp; par_range</a></li>
         <li><a href="#cpp20">4. C++20 Compiler &amp; Parity</a></li>
-        <li><a href="#cli">5. CLI Reference (17 Commands)</a></li>
+        <li><a href="#cli">5. CLI Reference (18 Commands)</a></li>
         <li><a href="#errors">6. Error Codes (E001–E012)</a></li>
         <li><a href="#ai">7. AI Agent &amp; MCP Integration</a></li>
         <li><a href="#sandbox">8. Cross-OS Sandbox Security Model</a></li>
@@ -112,7 +112,7 @@ python3 scripts/package_vsix.py --out dist/</code></pre>
         <p><code>.pys</code> files enable strict static checking and ergonomic structural types by default. Standard <code>.py</code> files run with full legacy compatibility and can opt into strict mode with <code># sabik: strict</code> on line 1 or <code>--strict</code>.</p>
 
         <h3>Auto-Imported Prelude (no imports required in <code>.pys</code>)</h3>
-        <p><code>Any</code>, <code>Optional</code>, <code>Union</code>, <code>Callable</code>, <code>Final</code>, <code>Awaitable</code>, <code>Literal</code>, <code>Protocol</code>, <code>Generic</code>, <code>TypeVar</code>, <code>ParamSpec</code>, <code>Concatenate</code>, <code>Required</code>, <code>NotRequired</code>, <code>Self</code>, <code>TypeGuard</code>, <code>TypeIs</code>, <code>overload</code>, <code>NewType</code>, <code>Enum</code>, <code>StrEnum</code>, <code>IntEnum</code>, <code>TypedDict</code>, <code>i64_array</code>, <code>f64_array</code>, <code>memoryview</code>, <code>bytearray</code>, <code>par_range</code>, <code>parse_json</code>, <code>schema_of</code>, <code>@pure</code>, <code>@allow</code>, <code>@fast_math</code>.</p>
+        <p><code>Any</code>, <code>Optional</code>, <code>Union</code>, <code>Callable</code>, <code>Final</code>, <code>Annotated</code>, <code>ClassVar</code>, <code>InitVar</code>, <code>Awaitable</code>, <code>AsyncGenerator</code>, <code>AsyncIterable</code>, <code>Literal</code>, <code>Protocol</code>, <code>Generic</code>, <code>TypeVar</code>, <code>TypeVarTuple</code>, <code>Unpack</code>, <code>ParamSpec</code>, <code>Concatenate</code>, <code>Required</code>, <code>NotRequired</code>, <code>Self</code>, <code>TypeGuard</code>, <code>TypeIs</code>, <code>overload</code>, <code>override</code>, <code>dataclass_transform</code>, <code>NewType</code>, <code>Enum</code>, <code>StrEnum</code>, <code>IntEnum</code>, <code>TypedDict</code>, <code>i64_array</code>, <code>f64_array</code>, <code>memoryview</code>, <code>bytearray</code>, <code>par_range</code>, <code>parse_json</code>, <code>schema_of</code>, <code>@pure</code>, <code>@allow</code>, <code>@fast_math</code>.</p>
 
         <h3><code>interface</code> &amp; Inline Object Types</h3>
         <pre data-lang="pys" data-title="interfaces.pys" data-lines="true" data-copy><code>interface User:
@@ -165,7 +165,7 @@ def read_file(path: str) -&gt; str:
 
       <section id="cpp20" class="docs-section">
         <h2>4. C++20 Hot-Loop Compiler &amp; Python Semantic Parity</h2>
-        <p>Pure functions with loops over <code>range</code>, <code>par_range</code>, <code>i64_array</code>, <code>f64_array</code>, 64-bit C-contiguous <code>memoryview</code>/NumPy buffers, ASCII <code>str</code>, scalar <code>interface</code>, or <code>list[Interface]</code> — including <code>math.*</code> (<code>sqrt</code>, <code>exp</code>, <code>log</code>, <code>log2</code>, <code>log10</code>, <code>sin</code>, <code>cos</code>, <code>tan</code>, <code>fabs</code>, <code>floor</code>, <code>ceil</code>, <code>pow</code>, <code>hypot</code>, <code>pi</code>/<code>e</code>/<code>tau</code>), nested loops, and disjoint <code>out[i] = ...</code> writes inside <code>par_range</code> — lower to headerless C++20 shared libraries cached per region under <code>~/.sabik/cache/</code> via atomic temp+rename.</p>
+        <p>Pure functions with loops over <code>range</code>, <code>par_range</code>, <code>i64_array</code>, <code>f64_array</code>, <code>bytes</code>/<code>bytearray</code> (<code>uint8_t*</code> zero-copy <code>Py_buffer</code>), plain <code>list[int]</code>/<code>list[float]</code>, 64-bit C-contiguous <code>memoryview</code>/NumPy buffers, ASCII <code>str</code>, scalar <code>interface</code>, or <code>list[Interface]</code> — including fixed-arity scalar <code>tuple[...]</code> returns, <code>math.*</code>, nested loops, and disjoint <code>out[i] = ...</code> writes inside <code>par_range</code> — lower to headerless C++20 shared libraries cached per region under <code>~/.sabik/cache/</code> via atomic temp+rename.</p>
         <ul>
           <li><strong>Floating-point accuracy:</strong> Compiled with <code>-ffp-contract=off</code> by default so FMA contraction never changes IEEE-754 rounding relative to CPython.</li>
           <li><strong>Integer &amp; modulo parity:</strong> Matches Python negative floor division/modulo (<code>-7 // 2 == -4</code>, <code>-7 % 2 == 1</code>), float modulo, and banker's <code>round(2.5) == 2</code>.</li>
@@ -175,7 +175,7 @@ def read_file(path: str) -&gt; str:
       </section>
 
       <section id="cli" class="docs-section">
-        <h2>5. CLI Reference (17 Commands)</h2>
+        <h2>5. CLI Reference (18 Commands)</h2>
         <div class="table-wrap">
           <table>
             <thead>
@@ -188,7 +188,8 @@ def read_file(path: str) -&gt; str:
             <tbody>
               <tr><td><code>sabik check &lt;file|dir&gt;</code></td><td>Parallel cached static type &amp; effect check</td><td><code>--json</code>, <code>--format human|json|sarif</code>, <code>--fix</code>, <code>--stdin --as &lt;path&gt;</code>, <code>--strict</code></td></tr>
               <tr><td><code>sabik run &lt;file&gt;</code></td><td>Hybrid C++20 + CPython run (multi-file <code>.pys</code>)</td><td><code>--strict</code>, <code>--embedded</code>, <code>--sandbox</code>, <code>--allow-*</code></td></tr>
-              <tr><td><code>sabik test [target]</code></td><td>Run contract tests &amp; differential fuzzer</td><td><code>--json</code>, <code>--fuzz</code></td></tr>
+              <tr><td><code>sabik test [target]</code></td><td>Run contract tests &amp; verified differential fuzzer</td><td><code>--json</code>, <code>--fuzz</code>, <code>--poc-dir &lt;dir&gt;</code></td></tr>
+              <tr><td><code>sabik watch &lt;path&gt;</code></td><td>Incremental mtime-polling file watcher</td><td><code>--strict</code>, <code>--interval-ms</code>, <code>--once</code></td></tr>
               <tr><td><code>sabik audit &lt;file|dir&gt;</code></td><td>Audit transitive static capabilities</td><td><code>--json</code></td></tr>
               <tr><td><code>sabik migrate &lt;file|dir&gt;</code></td><td>Suggest/apply annotations for <code>.py</code> → <code>.pys</code></td><td><code>--write</code>, <code>--json</code></td></tr>
               <tr><td><code>sabik explain &lt;file&gt;</code></td><td>Show tiers, effects &amp; fallbacks</td><td><code>--json</code></td></tr>
@@ -201,7 +202,7 @@ def read_file(path: str) -&gt; str:
               <tr><td><code>sabik add &lt;pkgs...&gt;</code></td><td>Install packages into <code>.venv</code></td><td>uses <code>uv</code> or <code>pip</code></td></tr>
               <tr><td><code>sabik init [dir]</code></td><td>Scaffold <code>sabik.toml</code>, IDE, MCP, <code>AGENTS.md</code></td><td><code>--force</code></td></tr>
               <tr><td><code>sabik docs</code></td><td>Print AI-readable language spec</td><td><code>--llm</code>, <code>--llm-full</code></td></tr>
-              <tr><td><code>sabik lsp</code></td><td>Incremental stdio LSP (diagnostics, rich hover, <code>documentSymbol</code>, <code>signatureHelp</code>, <code>rename</code>, quick fix, definition, completion)</td><td>—</td></tr>
+              <tr><td><code>sabik lsp</code></td><td>Incremental stdio LSP (diagnostics, rich hover, <code>documentSymbol</code>, <code>signatureHelp</code>, <code>rename</code>, <code>formatting</code>, <code>inlayHint</code>, cross-file <code>references</code>, quick fix, definition, completion)</td><td>—</td></tr>
               <tr><td><code>sabik mcp</code></td><td>Stdio JSON-RPC 2.0 MCP Server (incl. <code>sabik_check_virtual_batch</code>)</td><td>—</td></tr>
             </tbody>
           </table>
