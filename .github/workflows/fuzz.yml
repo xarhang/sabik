@@ -42,9 +42,38 @@ permissions:
   contents: read
 
 jobs:
+  plan:
+    name: Select cargo-fuzz targets
+    if: github.repository == 'xarhang/sabik'
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.select.outputs.targets }}
+    steps:
+      - name: Compute target matrix
+        id: select
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TARGET: ${{ inputs.target }}
+        run: |
+          if [ "$EVENT_NAME" = "schedule" ] || [ -z "$INPUT_TARGET" ] || [ "$INPUT_TARGET" = "all" ]; then
+            echo 'targets=["fuzz_frontend_fmt","fuzz_codegen_cpp","fuzz_lsp_stateful","fuzz_mcp_jsonrpc"]' >> "$GITHUB_OUTPUT"
+          else
+            case "$INPUT_TARGET" in
+              fuzz_frontend_fmt|fuzz_codegen_cpp|fuzz_lsp_stateful|fuzz_mcp_jsonrpc)
+                echo "targets=[\"$INPUT_TARGET\"]" >> "$GITHUB_OUTPUT"
+                ;;
+              *)
+                echo "Invalid target: $INPUT_TARGET" >&2
+                exit 1
+                ;;
+            esac
+          fi
+
   cargo-fuzz:
     name: libFuzzer (${{ matrix.target }})
-    if: github.repository == 'xarhang/sabik' && (github.event_name == 'schedule' || inputs.target == '' || inputs.target == 'all' || inputs.target == matrix.target)
+    needs: plan
+    if: github.repository == 'xarhang/sabik'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -52,11 +81,7 @@ jobs:
       # Keep at most 1/20 Linux slots busy and never touch macOS runners.
       max-parallel: 1
       matrix:
-        target:
-          - fuzz_frontend_fmt
-          - fuzz_codegen_cpp
-          - fuzz_lsp_stateful
-          - fuzz_mcp_jsonrpc
+        target: ${{ fromJSON(needs.plan.outputs.targets) }}
     steps:
       - name: Checkout repository (SHA-256)
         shell: bash

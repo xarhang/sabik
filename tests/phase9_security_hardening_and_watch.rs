@@ -68,6 +68,8 @@ class EvilFloat:
     def __float__(self) -> float:
         self.target.clear()
         return 1.5
+    def __radd__(self, other: float) -> float:
+        return other + float(self)
 
 if __name__ == "__main__":
     data: list[Any] = [1.0]
@@ -127,19 +129,25 @@ if __name__ == "__main__":
     }
 
     if sabik::codegen::compiler::detect_cxx().is_some() {
-        let run = Command::new(env!("CARGO_BIN_EXE_sabik"))
-            .args(["run"])
-            .arg(&file)
-            .output()
-            .unwrap();
-        assert!(
-            run.status.success(),
-            "re-entrant run crashed!\nstderr: {}",
-            String::from_utf8_lossy(&run.stderr)
-        );
-        let out = String::from_utf8_lossy(&run.stdout);
-        assert!(out.contains("EVIL_FLOAT_SAFE 2.5"), "{out}");
-        assert!(out.contains("PT_OK 10.0"), "{out}");
+        for no_cxx in [false, true] {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_sabik"));
+            cmd.args(["run"]).arg(&file);
+            if no_cxx {
+                cmd.env("PYS_NO_CXX", "1");
+            }
+            let run = cmd.output().unwrap();
+            assert!(
+                run.status.success(),
+                "re-entrant run (PYS_NO_CXX={no_cxx}) crashed!\nstderr: {}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+            let out = String::from_utf8_lossy(&run.stdout);
+            assert!(
+                out.contains("EVIL_FLOAT_SAFE 2.5"),
+                "PYS_NO_CXX={no_cxx}: {out}"
+            );
+            assert!(out.contains("PT_OK 10.0"), "PYS_NO_CXX={no_cxx}: {out}");
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -118,12 +118,12 @@ def _pys_list_to_slice(obj, slice_cls, expected_kind):
     try:
         if expected_kind == "i64":
             for _v in obj:
-                if not isinstance(_v, int) or _v > 9223372036854775807 or _v < -9223372036854775808:
+                if (type(_v) is not int and type(_v) is not bool) or _v > 9223372036854775807 or _v < -9223372036854775808:
                     return None, None
             arr = _pys_arr_t("q", obj)
         else:
             for _v in obj:
-                if isinstance(_v, bool):
+                if type(_v) is not float and type(_v) is not int:
                     return None, None
             arr = _pys_arr_t("d", obj)
     except (TypeError, OverflowError):
