@@ -80,9 +80,25 @@ fn type_to_aot_schema_descriptor(ty: &PysType) -> String {
     }
 }
 
+fn is_safe_python_class_field(s: &str) -> bool {
+    if s.is_empty() || is_python_keyword(s) {
+        return false;
+    }
+    let bytes = s.as_bytes();
+    if !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_') {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+}
+
 fn emit_typed_dict_def(shape: &ObjectShape) -> String {
-    let has_kw = shape.fields.iter().any(|f| is_python_keyword(&f.name));
-    if has_kw || shape.fields.is_empty() {
+    let has_unsafe = shape
+        .fields
+        .iter()
+        .any(|f| !is_safe_python_class_field(&f.name));
+    if has_unsafe || shape.fields.is_empty() {
         let items: Vec<String> = shape
             .fields
             .iter()
@@ -110,9 +126,12 @@ fn emit_typed_dict_def(shape: &ObjectShape) -> String {
 fn emit_fast_validator(idx: usize, shape: &ObjectShape) -> String {
     let mut s = format!("def _pys_val_{idx}(val):\n");
     s.push_str("    if type(val) is not dict:\n");
-    s.push_str(&format!(
-        "        raise TypeError(f\"E009 RuntimeValidationError: {}: expected {} dict, got {{type(val).__name__}}\")\n",
+    let msg_prefix = format!(
+        "E009 RuntimeValidationError: {}: expected {} dict, got ",
         shape.name, shape.name
+    );
+    s.push_str(&format!(
+        "        raise TypeError({msg_prefix:?} + type(val).__name__)\n"
     ));
     s.push_str("    _g = val.get\n");
     s.push_str("    _m = _PYS_MISSING\n");
@@ -120,11 +139,12 @@ fn emit_fast_validator(idx: usize, shape: &ObjectShape) -> String {
         let req = !f.has_default && !f.ty.is_optional();
         s.push_str(&format!("    _v = _g({:?}, _m)\n", f.name));
         if req {
-            s.push_str("    if _v is _m:\n");
-            s.push_str(&format!(
-                "        raise TypeError(\"E009 RuntimeValidationError: {}.{}: missing required field for {}\")\n",
+            let missing_msg = format!(
+                "E009 RuntimeValidationError: {}.{}: missing required field for {}",
                 shape.name, f.name, shape.name
-            ));
+            );
+            s.push_str("    if _v is _m:\n");
+            s.push_str(&format!("        raise TypeError({missing_msg:?})\n"));
             emit_field_check(&mut s, &shape.name, &f.name, &f.ty, "    ");
         } else {
             s.push_str("    if _v is not _m:\n");
@@ -138,51 +158,62 @@ fn emit_fast_validator(idx: usize, shape: &ObjectShape) -> String {
 fn emit_field_check(out: &mut String, sname: &str, fname: &str, ty: &PysType, indent: &str) {
     match ty {
         PysType::Int => {
+            let prefix =
+                format!("E009 RuntimeValidationError: {sname}.{fname}: expected int, got ");
             out.push_str(&format!("{indent}if type(_v) is not int:\n"));
             out.push_str(&format!(
-                "{indent}    raise TypeError(f\"E009 RuntimeValidationError: {sname}.{fname}: expected int, got {{type(_v).__name__}}\")\n"
+                "{indent}    raise TypeError({prefix:?} + type(_v).__name__)\n"
             ));
         }
         PysType::Str => {
+            let prefix =
+                format!("E009 RuntimeValidationError: {sname}.{fname}: expected str, got ");
             out.push_str(&format!("{indent}if type(_v) is not str:\n"));
             out.push_str(&format!(
-                "{indent}    raise TypeError(f\"E009 RuntimeValidationError: {sname}.{fname}: expected str, got {{type(_v).__name__}}\")\n"
+                "{indent}    raise TypeError({prefix:?} + type(_v).__name__)\n"
             ));
         }
         PysType::Bool => {
+            let prefix =
+                format!("E009 RuntimeValidationError: {sname}.{fname}: expected bool, got ");
             out.push_str(&format!("{indent}if type(_v) is not bool:\n"));
             out.push_str(&format!(
-                "{indent}    raise TypeError(f\"E009 RuntimeValidationError: {sname}.{fname}: expected bool, got {{type(_v).__name__}}\")\n"
+                "{indent}    raise TypeError({prefix:?} + type(_v).__name__)\n"
             ));
         }
         PysType::Bytes => {
+            let prefix =
+                format!("E009 RuntimeValidationError: {sname}.{fname}: expected bytes, got ");
             out.push_str(&format!("{indent}if type(_v) is not bytes:\n"));
             out.push_str(&format!(
-                "{indent}    raise TypeError(f\"E009 RuntimeValidationError: {sname}.{fname}: expected bytes, got {{type(_v).__name__}}\")\n"
+                "{indent}    raise TypeError({prefix:?} + type(_v).__name__)\n"
             ));
         }
         PysType::NoneType => {
+            let prefix =
+                format!("E009 RuntimeValidationError: {sname}.{fname}: expected None, got ");
             out.push_str(&format!("{indent}if _v is not None:\n"));
             out.push_str(&format!(
-                "{indent}    raise TypeError(f\"E009 RuntimeValidationError: {sname}.{fname}: expected None, got {{type(_v).__name__}}\")\n"
+                "{indent}    raise TypeError({prefix:?} + type(_v).__name__)\n"
             ));
         }
         PysType::Float => {
+            let prefix =
+                format!("E009 RuntimeValidationError: {sname}.{fname}: expected float, got ");
             out.push_str(&format!("{indent}_t = type(_v)\n"));
             out.push_str(&format!("{indent}if _t is not float:\n"));
             out.push_str(&format!("{indent}    if _t is int:\n"));
             out.push_str(&format!("{indent}        val[{fname:?}] = float(_v)\n"));
             out.push_str(&format!("{indent}    else:\n"));
             out.push_str(&format!(
-                "{indent}        raise TypeError(f\"E009 RuntimeValidationError: {sname}.{fname}: expected float, got {{_t.__name__}}\")\n"
+                "{indent}        raise TypeError({prefix:?} + _t.__name__)\n"
             ));
         }
         PysType::Any => {}
         other => {
             let desc = type_to_aot_schema_descriptor(other);
-            out.push_str(&format!(
-                "{indent}_pys_check(_v, {desc}, \"{sname}.{fname}\")\n"
-            ));
+            let path_lit = format!("{sname}.{fname}");
+            out.push_str(&format!("{indent}_pys_check(_v, {desc}, {path_lit:?})\n"));
         }
     }
 }

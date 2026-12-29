@@ -11,14 +11,39 @@ fn has_cmd(prog: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn validate_package_spec(spec: &str) -> Result<()> {
+    if spec.trim().is_empty() {
+        bail!("Invalid empty package specifier for `sabik add`");
+    }
+    if spec.starts_with('-') {
+        bail!("Invalid package specifier '{spec}': option flags are not allowed");
+    }
+    if spec.contains(['\0', '\n', '\r']) {
+        bail!("Invalid package specifier '{spec}': control characters are not allowed");
+    }
+    Ok(())
+}
+
+fn venv_python_path(venv_dir: &Path) -> std::path::PathBuf {
+    if cfg!(windows) {
+        venv_dir.join("Scripts").join("python.exe")
+    } else {
+        venv_dir.join("bin").join("python")
+    }
+}
+
 /// Install Python packages cleanly into standard `.venv` by delegating to `uv` when present
 /// or `python3 -m pip` otherwise (100% compatible with C-extensions like NumPy/PyTorch/Pydantic).
 pub fn add_packages(project_dir: &Path, packages: &[String]) -> Result<String> {
     if packages.is_empty() {
         bail!("No packages specified for `pys add`");
     }
+    for pkg in packages {
+        validate_package_spec(pkg)?;
+    }
     let (root, _) = discover_project(project_dir);
     let venv_dir = root.join(".venv");
+    let venv_py = venv_python_path(&venv_dir);
 
     if has_cmd("uv") {
         if !venv_dir.is_dir() {
@@ -34,7 +59,8 @@ pub fn add_packages(project_dir: &Path, packages: &[String]) -> Result<String> {
             .arg("pip")
             .arg("install")
             .arg("--python")
-            .arg(venv_dir.join("bin").join("python"))
+            .arg(&venv_py)
+            .arg("--")
             .args(packages)
             .output()
             .context("Failed to run `uv pip install`")?;
@@ -61,13 +87,8 @@ pub fn add_packages(project_dir: &Path, packages: &[String]) -> Result<String> {
             bail!("`{sys_py} -m venv` failed");
         }
     }
-    let venv_py = if cfg!(windows) {
-        venv_dir.join("Scripts").join("python.exe")
-    } else {
-        venv_dir.join("bin").join("python")
-    };
     let out = Command::new(&venv_py)
-        .args(["-m", "pip", "install"])
+        .args(["-m", "pip", "install", "--"])
         .args(packages)
         .output()
         .context("Failed to run `pip install`")?;

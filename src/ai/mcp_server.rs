@@ -6,7 +6,90 @@ use crate::ir::explain::build_explain_report;
 use crate::runtime::sandbox::{execute_in_sandbox, SandboxPolicy};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub const MAX_MCP_LINE_BYTES: usize = 16 * 1024 * 1024;
+static MCP_SBX_NONCE: AtomicU64 = AtomicU64::new(0);
+
+/// Validate a virtual relative path strictly from `Component::Normal` segments,
+/// rejecting NUL bytes, leading slashes, drive prefixes, and `..` traversal.
+fn sanitize_virtual_rel_path(rel: &str) -> Option<PathBuf> {
+    if rel.is_empty() || rel.contains('\0') || rel.starts_with('/') || rel.starts_with('\\') {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for comp in Path::new(rel).components() {
+        match comp {
+            Component::Normal(seg) => {
+                let s = seg.to_str()?;
+                if s.is_empty() || s.contains('\\') || s.contains("..") && s == ".." {
+                    return None;
+                }
+                out.push(seg);
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    if out.as_os_str().is_empty() {
+        return None;
+    }
+    Some(out)
+}
+
+/// Read a single newline-delimited MCP JSON-RPC line bounded to `max_bytes`.
+/// Returns:
+/// - `Ok(None)` on EOF before any byte is read,
+/// - `Ok(Some(Ok(line)))` for a line within `max_bytes`,
+/// - `Ok(Some(Err(skipped)))` after draining the rest of an oversized line to `\n`/EOF.
+pub fn read_bounded_mcp_line<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> io::Result<Option<Result<String, usize>>> {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut oversized = false;
+    let mut total_len = 0usize;
+    loop {
+        let avail = reader.fill_buf()?;
+        if avail.is_empty() {
+            if total_len == 0 {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(nl_idx) = avail.iter().position(|&b| b == b'\n') {
+            let chunk = &avail[..=nl_idx];
+            total_len += chunk.len();
+            if !oversized && buf.len() + chunk.len() <= max_bytes {
+                buf.extend_from_slice(chunk);
+            } else {
+                oversized = true;
+                buf.clear();
+            }
+            let take = nl_idx + 1;
+            reader.consume(take);
+            break;
+        } else {
+            let take = avail.len();
+            total_len += take;
+            if !oversized && buf.len() + take <= max_bytes {
+                buf.extend_from_slice(avail);
+            } else {
+                oversized = true;
+                buf.clear();
+            }
+            reader.consume(take);
+        }
+    }
+    if oversized {
+        Ok(Some(Err(total_len)))
+    } else {
+        let s = String::from_utf8(buf)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        Ok(Some(Ok(s)))
+    }
+}
 
 /// Process a single JSON-RPC 2.0 MCP request and return an optional JSON-RPC response.
 /// Exposed as a pure function for deterministic integration testing AND called by the stdio loop.
@@ -192,7 +275,10 @@ fn dispatch_mcp_tool(tool: &str, args: &Value) -> Value {
             let mut staged = Vec::new();
             for item in files {
                 let rel = item["path"].as_str().unwrap_or("virtual.pys");
-                let rel_clean = rel.trim_start_matches(['/', '\\']).replace("..", "");
+                let Some(rel_clean) = sanitize_virtual_rel_path(rel) else {
+                    let _ = std::fs::remove_dir_all(&stage_dir);
+                    return json!({"error": format!("Invalid virtual path (path traversal rejected): {rel}")});
+                };
                 let src = item["source"].as_str().unwrap_or("");
                 let dst = stage_dir.join(&rel_clean);
                 if let Some(parent) = dst.parent() {
@@ -287,9 +373,23 @@ fn dispatch_mcp_tool(tool: &str, args: &Value) -> Value {
             } else {
                 "pys"
             };
-            let tmp =
-                std::env::temp_dir().join(format!("pys_mcp_sbx_{}.{}", std::process::id(), ext));
+            let seq = MCP_SBX_NONCE.fetch_add(1, Ordering::Relaxed);
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let sbx_tmp_dir = std::env::temp_dir().join(format!(
+                "sabik_mcp_sbx_{}_{}_{}",
+                std::process::id(),
+                seq,
+                ts
+            ));
+            if let Err(e) = std::fs::create_dir(&sbx_tmp_dir) {
+                return json!({"error": e.to_string()});
+            }
+            let tmp = sbx_tmp_dir.join(format!("snippet.{ext}"));
             if let Err(e) = std::fs::write(&tmp, source) {
+                let _ = std::fs::remove_dir_all(&sbx_tmp_dir);
                 return json!({"error": e.to_string()});
             }
             let policy = SandboxPolicy {
@@ -297,7 +397,7 @@ fn dispatch_mcp_tool(tool: &str, args: &Value) -> Value {
                 ..SandboxPolicy::default()
             };
             let res = execute_in_sandbox(&tmp, &[], &policy, false);
-            let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::remove_dir_all(&sbx_tmp_dir);
             match res {
                 Ok(out) => json!({
                     "exit_code": out.exit_code,
@@ -314,19 +414,39 @@ fn dispatch_mcp_tool(tool: &str, args: &Value) -> Value {
 /// Run the newline-delimited JSON-RPC 2.0 MCP server on stdin/stdout (`pys mcp`).
 pub fn run_mcp_stdio_server() -> io::Result<()> {
     let stdin = io::stdin();
+    let mut reader = stdin.lock();
     let mut stdout = io::stdout();
-    for line in stdin.lock().lines() {
-        let line = line?;
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Ok(req) = serde_json::from_str::<Value>(trimmed) {
-            if let Some(resp) = handle_mcp_request(&req) {
+    while let Some(res) = read_bounded_mcp_line(&mut reader, MAX_MCP_LINE_BYTES)? {
+        match res {
+            Ok(line) => {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Ok(req) = serde_json::from_str::<Value>(trimmed) {
+                    if let Some(resp) = handle_mcp_request(&req) {
+                        writeln!(
+                            stdout,
+                            "{}",
+                            serde_json::to_string(&resp).unwrap_or_default()
+                        )?;
+                        stdout.flush()?;
+                    }
+                }
+            }
+            Err(_) => {
+                let err_resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": null,
+                    "error": {
+                        "code": -32600,
+                        "message": "Request line exceeds 16 MiB limit"
+                    }
+                });
                 writeln!(
                     stdout,
                     "{}",
-                    serde_json::to_string(&resp).unwrap_or_default()
+                    serde_json::to_string(&err_resp).unwrap_or_default()
                 )?;
                 stdout.flush()?;
             }

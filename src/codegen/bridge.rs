@@ -5,6 +5,23 @@ use crate::ir::hir::HirModule;
 use crate::source_map::SourceMap;
 use std::collections::BTreeSet;
 
+fn py_safe_ident(name: &str) -> String {
+    let bytes = name.as_bytes();
+    let ok = !bytes.is_empty()
+        && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_');
+    if ok {
+        name.to_string()
+    } else {
+        format!(
+            "u_{}",
+            crate::project::cache_db::short_hash(name.as_bytes())
+        )
+    }
+}
+
 fn ctypes_for_param(ty: &NativeType) -> String {
     match ty {
         NativeType::I64 => "_pys_ct.c_int64".to_string(),
@@ -15,15 +32,17 @@ fn ctypes_for_param(ty: &NativeType) -> String {
         NativeType::SliceI64 | NativeType::ListI64 => "_PysSliceI64".to_string(),
         NativeType::SliceF64 | NativeType::ListF64 => "_PysSliceF64".to_string(),
         NativeType::Struct(sh) | NativeType::StructVal(sh) => {
-            format!("_pys_ct.POINTER(_PysStruct_{})", sh.name)
+            format!("_pys_ct.POINTER(_PysStruct_{})", py_safe_ident(&sh.name))
         }
-        NativeType::SliceStruct(sh) => format!("_PysSliceStruct_{}", sh.name),
+        NativeType::SliceStruct(sh) => format!("_PysSliceStruct_{}", py_safe_ident(&sh.name)),
     }
 }
 
 fn ctypes_for_return(ty: &NativeType) -> String {
     match ty {
-        NativeType::Struct(sh) | NativeType::StructVal(sh) => format!("_PysStruct_{}", sh.name),
+        NativeType::Struct(sh) | NativeType::StructVal(sh) => {
+            format!("_PysStruct_{}", py_safe_ident(&sh.name))
+        }
         other => ctypes_for_param(other),
     }
 }
@@ -52,7 +71,8 @@ pub fn build_native_bridge(
     let mut out = String::new();
     out.push_str("import ctypes as _pys_ct\n");
     out.push_str(
-        r#"class _PysTrapInfo(_pys_ct.Structure):
+        r#"_PYS_BR_MISSING = object()
+class _PysTrapInfo(_pys_ct.Structure):
     _fields_ = [("status", _pys_ct.c_int32), ("pys_line", _pys_ct.c_uint32), ("pys_col", _pys_ct.c_uint32)]
 class _PysStrView(_pys_ct.Structure):
     _fields_ = [("data", _pys_ct.c_void_p), ("len", _pys_ct.c_size_t)]
@@ -143,22 +163,23 @@ def _pys_list_to_slice(obj, slice_cls, expected_kind):
             | NativeType::SliceStruct(sh) = ty
             {
                 if emitted_structs.insert(sh.name.clone()) {
+                    let sn = py_safe_ident(&sh.name);
                     let fields: Vec<String> = sh
                         .fields
                         .iter()
-                        .map(|f| {
+                        .enumerate()
+                        .map(|(fi, f)| {
                             let ct = match f.ty {
                                 crate::frontend::types::PysType::Int => "_pys_ct.c_int64",
                                 crate::frontend::types::PysType::Float => "_pys_ct.c_double",
                                 crate::frontend::types::PysType::Bool => "_pys_ct.c_bool",
                                 _ => "_pys_ct.c_int64",
                             };
-                            format!("({:?}, {})", f.name, ct)
+                            format!("(\"_f{fi}\", {ct})")
                         })
                         .collect();
                     out.push_str(&format!(
                         "class _PysStruct_{sn}(_pys_ct.Structure):\n    _fields_ = [{fs}]\nclass _PysSliceStruct_{sn}(_pys_ct.Structure):\n    _fields_ = [(\"data\", _pys_ct.c_void_p), (\"len\", _pys_ct.c_size_t)]\n",
-                        sn = sh.name,
                         fs = fields.join(", ")
                     ));
                 }
@@ -273,29 +294,48 @@ def _pys_list_to_slice(obj, slice_cls, expected_kind):
                     call_args.push(format!("_sl_{}", p.name));
                 }
                 NativeType::Struct(sh) | NativeType::StructVal(sh) => {
-                    for f in &sh.fields {
-                        if f.ty == crate::frontend::types::PysType::Int {
-                            out.push_str(&format!(
-                                "        if {n}[{k:?}] > 9223372036854775807 or {n}[{k:?}] < -9223372036854775808: return _fb({all_params})\n",
-                                n = p.name,
-                                k = f.name,
-                            ));
+                    let sn = py_safe_ident(&sh.name);
+                    out.push_str(&format!(
+                        "        if type({n}) is not dict: return _fb({all_params})\n",
+                        n = p.name
+                    ));
+                    let mut field_vals = Vec::with_capacity(sh.fields.len());
+                    for (fi, f) in sh.fields.iter().enumerate() {
+                        let fv = format!("_fv_{n}_{fi}", n = p.name);
+                        out.push_str(&format!(
+                            "        {fv} = {n}.get({k:?}, _PYS_BR_MISSING)\n        if {fv} is _PYS_BR_MISSING: return _fb({all_params})\n",
+                            n = p.name,
+                            k = f.name,
+                        ));
+                        match f.ty {
+                            crate::frontend::types::PysType::Int => {
+                                out.push_str(&format!(
+                                    "        if (type({fv}) is not int and type({fv}) is not bool) or {fv} > 9223372036854775807 or {fv} < -9223372036854775808: return _fb({all_params})\n"
+                                ));
+                            }
+                            crate::frontend::types::PysType::Float => {
+                                out.push_str(&format!(
+                                    "        if type({fv}) is not float and type({fv}) is not int: return _fb({all_params})\n"
+                                ));
+                            }
+                            crate::frontend::types::PysType::Bool => {
+                                out.push_str(&format!(
+                                    "        if type({fv}) is not bool: return _fb({all_params})\n"
+                                ));
+                            }
+                            _ => {}
                         }
+                        field_vals.push(fv);
                     }
-                    let field_vals: Vec<String> = sh
-                        .fields
-                        .iter()
-                        .map(|f| format!("{}[{:?}]", p.name, f.name))
-                        .collect();
                     out.push_str(&format!(
                         "        _st_{n} = _PysStruct_{sn}({fv})\n",
                         n = p.name,
-                        sn = sh.name,
                         fv = field_vals.join(", ")
                     ));
                     call_args.push(format!("_pys_ct.byref(_st_{})", p.name));
                 }
                 NativeType::SliceStruct(sh) => {
+                    let sn = py_safe_ident(&sh.name);
                     let field_vals: Vec<String> = sh
                         .fields
                         .iter()
@@ -304,7 +344,6 @@ def _pys_list_to_slice(obj, slice_cls, expected_kind):
                     out.push_str(&format!(
                         "        _arr_{n} = (_PysStruct_{sn} * len({n}))(*(_PysStruct_{sn}({fv}) for _it in {n}))\n        _keepalive.append(_arr_{n})\n        _slst_{n} = _PysSliceStruct_{sn}(_pys_ct.addressof(_arr_{n}) if len({n}) else 0, len({n}))\n",
                         n = p.name,
-                        sn = sh.name,
                         fv = field_vals.join(", ")
                     ));
                     call_args.push(format!("_slst_{}", p.name));
@@ -337,7 +376,8 @@ def _pys_list_to_slice(obj, slice_cls, expected_kind):
             let entries: Vec<String> = sh
                 .fields
                 .iter()
-                .map(|f| format!("{:?}: _res.{}", f.name, f.name))
+                .enumerate()
+                .map(|(fi, f)| format!("{:?}: _res._f{fi}", f.name))
                 .collect();
             out.push_str(&format!(
                 "        return {{{}}}\n    _wrapper.__name__ = _fb.__name__\n    _wrapper.__doc__ = _fb.__doc__\n    return _wrapper\n",

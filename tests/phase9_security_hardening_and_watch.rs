@@ -204,7 +204,8 @@ check("os_remove", lambda: os.remove({outside_lit}))
     }
 
     let out = Command::new(env!("CARGO_BIN_EXE_sabik"))
-        .args(["run", "--sandbox"])
+        .args(["run", "--sandbox", "--allow-write"])
+        .arg(&dir)
         .arg(&script)
         .output()
         .unwrap();
@@ -216,7 +217,11 @@ check("os_remove", lambda: os.remove({outside_lit}))
     );
     // Verify the closure audit hook itself (Layer 2) caught net, ctypes import, and symlink escape
     // rather than relying solely on OS/kernel fallback layers.
-    for tag in ["net_after_tamper", "ctypes_import", "pre_symlink_write"] {
+    for (tag, needle) in [
+        ("net_after_tamper", "E011 CapabilityViolation"),
+        ("ctypes_import", "blocked FFI import"),
+        ("pre_symlink_write", "E011 CapabilityViolation"),
+    ] {
         #[cfg(not(unix))]
         if tag == "pre_symlink_write" {
             continue;
@@ -226,8 +231,8 @@ check("os_remove", lambda: os.remove({outside_lit}))
             .find(|l| l.starts_with(&format!("BLOCKED {tag} ")))
             .unwrap_or("");
         assert!(
-            line.contains("E011 CapabilityViolation"),
-            "expected audit hook E011 for {tag}, got line={line:?}\nfull stdout:\n{stdout}"
+            line.contains(needle),
+            "expected audit hook {needle:?} for {tag}, got line={line:?}\nfull stdout:\n{stdout}"
         );
     }
     assert!(

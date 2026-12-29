@@ -262,15 +262,34 @@ pub fn build_standalone(file: &Path, output: &Path, target_cpu: TargetCpu) -> Re
     let mut embed_prelude = String::new();
     if !embedded_blobs.is_empty() {
         embed_prelude.push_str(
-            r#"import base64 as _pys_b64, os as _pys_os, tempfile as _pys_tmp, threading as _pys_thr
+            r#"import base64 as _pys_b64, hashlib as _pys_hl, os as _pys_os, stat as _pys_stat, tempfile as _pys_tmp, threading as _pys_thr
 def _pys_extract_so(sha, ext, b64_data):
     rt_dir = _pys_os.path.join(_pys_os.path.expanduser('~'), '.sabik', 'runtime')
-    try: _pys_os.makedirs(rt_dir, exist_ok=True)
-    except OSError: rt_dir = _pys_tmp.gettempdir()
+    try:
+        _pys_os.makedirs(rt_dir, mode=0o700, exist_ok=True)
+    except OSError:
+        uid = getattr(_pys_os, 'getuid', lambda: 0)()
+        rt_dir = _pys_os.path.join(_pys_tmp.gettempdir(), f'sabik-runtime-{uid}')
+        try:
+            _pys_os.makedirs(rt_dir, mode=0o700, exist_ok=True)
+        except OSError:
+            rt_dir = _pys_tmp.mkdtemp(prefix='sabik-rt-')
+        if hasattr(_pys_os, 'getuid'):
+            st = _pys_os.lstat(rt_dir)
+            if not _pys_stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
+                rt_dir = _pys_tmp.mkdtemp(prefix='sabik-rt-')
     so_path = _pys_os.path.join(rt_dir, f'sabik_lib_{sha}.{ext}')
-    if not _pys_os.path.isfile(so_path):
+    need_write = not _pys_os.path.isfile(so_path)
+    if not need_write:
+        try:
+            with open(so_path, 'rb') as _ef:
+                need_write = (_pys_hl.sha256(_ef.read()).hexdigest()[:16] != sha)
+        except OSError:
+            need_write = True
+    if need_write:
         tmp_path = f'{so_path}.{_pys_os.getpid()}.{_pys_thr.get_ident()}.tmp'
-        with open(tmp_path, 'wb') as f: f.write(_pys_b64.b64decode(b64_data))
+        with open(tmp_path, 'wb') as f:
+            f.write(_pys_b64.b64decode(b64_data))
         try:
             _pys_os.replace(tmp_path, so_path)
         except OSError:

@@ -43,7 +43,7 @@ All kernel restrictions are applied inside a forked child process (`pre_exec`) s
 
 | OS | OS / Kernel Controls | Runtime Controls |
 |---|---|---|
-| **Linux (`x86_64` / `aarch64`)** | Landlock LSM (inode FS/TCP), Seccomp-BPF (`socket`/`socketpair`/`ptrace`/`io_uring`/`x32`), `setrlimit` (`CPU`/`AS`/`FSIZE`/`NOFILE`) | `env_clear` + `sys.addaudithook` |
+| **Linux (`x86_64` / `aarch64`)** | Landlock LSM (inode FS/TCP), Seccomp-BPF (`socket`/`socketpair`/`ptrace`/`io_uring`/`memfd_create`/`execveat`/`process_vm_*`/`userfaultfd`/`bpf`/`unshare`/`mount`/`x32`), `setrlimit` (`CPU`/`AS`/`FSIZE`/`NOFILE`) | `env_clear` + closure-isolated `sys.addaudithook` (`os.popen`/`kill`/`fcntl.ioctl`, extended network/FS events) |
 | **macOS** | Tightened Seatbelt (`sandbox-exec`: blocks `$HOME`, non-Python `process-exec`, and network when `--allow-net` omitted), `setrlimit` (`CPU`/`FSIZE`/`NOFILE`), parent wall-clock (`124`) & RSS memory (`137`) watchdog | `env_clear` + `sys.addaudithook` |
 | **Windows** | Kernel **AppContainer** (`SECURITY_CAPABILITIES`: blocks outbound network without `internetClient` SID + minimal NTFS ACLs; automatic fallback if host Python dir lacks AppContainer ACLs) + Full **Job Object** (`PROCESS_MEMORY`, `JOB_MEMORY`, `ACTIVE_PROCESS=4`, `UI_RESTRICTIONS`, `KILL_ON_JOB_CLOSE`) + wall-clock timeout watchdog (`124`) | `env_clear` + `sys.addaudithook` |
 

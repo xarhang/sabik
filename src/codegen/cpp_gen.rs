@@ -47,8 +47,10 @@ fn c_type_name(ty: &NativeType) -> String {
         NativeType::StrView => "PysStrView".to_string(),
         NativeType::SliceI64 | NativeType::ListI64 => "PysSliceI64".to_string(),
         NativeType::SliceF64 | NativeType::ListF64 => "PysSliceF64".to_string(),
-        NativeType::Struct(s) | NativeType::StructVal(s) => format!("PysStruct_{}", s.name),
-        NativeType::SliceStruct(s) => format!("PysSliceStruct_{}", s.name),
+        NativeType::Struct(s) | NativeType::StructVal(s) => {
+            format!("PysStruct_{}", cpp_ident(&s.name))
+        }
+        NativeType::SliceStruct(s) => format!("PysSliceStruct_{}", cpp_ident(&s.name)),
     }
 }
 
@@ -344,7 +346,44 @@ fn emit_abs_bound_u128(
     }
 }
 
+fn cpp_string_literal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for b in s.bytes() {
+        match b {
+            b'\\' => out.push_str("\\\\"),
+            b'"' => out.push_str("\\\""),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            0x20..=0x7e => out.push(b as char),
+            _ => out.push_str(&format!("\\{b:03o}")),
+        }
+    }
+    out.push('"');
+    out
+}
+
 fn cpp_ident(name: &str) -> String {
+    let bytes = name.as_bytes();
+    let is_safe_ascii = !bytes.is_empty()
+        && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_');
+    if !is_safe_ascii {
+        return format!(
+            "pys_u_{}",
+            crate::project::cache_db::short_hash(name.as_bytes())
+        );
+    }
+    let reserved_prefix = name.starts_with("__")
+        || (bytes.len() >= 2 && bytes[0] == b'_' && bytes[1].is_ascii_uppercase())
+        || name.starts_with("_pys_")
+        || name.starts_with("_sabik_");
+    if reserved_prefix {
+        return format!("pys_v_{name}");
+    }
     match name {
         "alignas" | "alignof" | "and" | "and_eq" | "asm" | "auto" | "bitand" | "bitor" | "bool"
         | "break" | "case" | "catch" | "char" | "char8_t" | "char16_t" | "char32_t" | "class"
@@ -369,7 +408,8 @@ fn collect_mutated_buffers(stmts: &[Stmt], out: &mut BTreeSet<String>) {
 }
 
 fn emit_struct_def(shape: &ObjectShape) -> String {
-    let mut out = format!("extern \"C\" struct PysStruct_{} {{\n", shape.name);
+    let sn = cpp_ident(&shape.name);
+    let mut out = format!("extern \"C\" struct PysStruct_{sn} {{\n");
     for f in &shape.fields {
         let ct = match f.ty {
             PysType::Int => "int64_t",
@@ -381,8 +421,7 @@ fn emit_struct_def(shape: &ObjectShape) -> String {
     }
     out.push_str("};\n");
     out.push_str(&format!(
-        "extern \"C\" struct PysSliceStruct_{n} {{\n    PysStruct_{n}* data;\n    size_t len;\n}};\n",
-        n = shape.name
+        "extern \"C\" struct PysSliceStruct_{sn} {{\n    PysStruct_{sn}* data;\n    size_t len;\n}};\n"
     ));
     out
 }
@@ -579,7 +618,7 @@ pub fn generate_cpp_regions(
             }
         }
 
-        let c_symbol = format!("pys_native_{}", hf.name);
+        let c_symbol = format!("pys_native_{}", cpp_ident(&hf.name));
         let mut ctx = FnCppEmitter {
             source: original_source,
             sm: &sm,
@@ -1885,7 +1924,7 @@ impl<'a> FnCppEmitter<'a> {
         }
         Some(format!(
             "PysStruct_{}{{{}}}",
-            shape.name,
+            cpp_ident(&shape.name),
             ordered.join(", ")
         ))
     }
@@ -2058,13 +2097,13 @@ static PyObject* _sabik_fc_{c_symbol}(PyObject* /*self*/, {args_param}, Py_ssize
                 let is_ptr = matches!(p.ty, NativeType::Struct(_));
                 s.push_str(&format!(
                     "    if (!PyDict_CheckExact(args[{i}])) {{ Py_RETURN_NOTIMPLEMENTED; }}\n    PysStruct_{sn} _st_{i}{{}};\n",
-                    sn = sh.name
+                    sn = cpp_ident(&sh.name)
                 ));
                 for (fi, f) in sh.fields.iter().enumerate() {
-                    let k_esc = f.name.replace('\\', "\\\\").replace('"', "\\\"");
+                    let k_lit = cpp_string_literal(&f.name);
                     let fn_id = cpp_ident(&f.name);
                     s.push_str(&format!(
-                        "    PyObject* _f_{i}_{fi} = PyDict_GetItemString(args[{i}], \"{k_esc}\");\n    if (_f_{i}_{fi} == nullptr) {{ Py_RETURN_NOTIMPLEMENTED; }}\n"
+                        "    PyObject* _f_{i}_{fi} = PyDict_GetItemString(args[{i}], {k_lit});\n    if (_f_{i}_{fi} == nullptr) {{ Py_RETURN_NOTIMPLEMENTED; }}\n"
                     ));
                     match f.ty {
                         PysType::Int => {
@@ -2139,7 +2178,7 @@ static PyObject* _sabik_fc_{c_symbol}(PyObject* /*self*/, {args_param}, Py_ssize
                 "    PyObject* _d = PyDict_New();\n    if (_d == nullptr) return nullptr;\n",
             );
             for (fi, f) in sh.fields.iter().enumerate() {
-                let k_esc = f.name.replace('\\', "\\\\").replace('"', "\\\"");
+                let k_lit = cpp_string_literal(&f.name);
                 let fn_id = cpp_ident(&f.name);
                 let expr = match f.ty {
                     PysType::Int => {
@@ -2150,7 +2189,7 @@ static PyObject* _sabik_fc_{c_symbol}(PyObject* /*self*/, {args_param}, Py_ssize
                     _ => unreachable!(),
                 };
                 s.push_str(&format!(
-                    "    PyObject* _rv_{fi} = {expr};\n    if (_rv_{fi} == nullptr || PyDict_SetItemString(_d, \"{k_esc}\", _rv_{fi}) < 0) {{ Py_XDECREF(_rv_{fi}); Py_DECREF(_d); return nullptr; }}\n    Py_DECREF(_rv_{fi});\n"
+                    "    PyObject* _rv_{fi} = {expr};\n    if (_rv_{fi} == nullptr || PyDict_SetItemString(_d, {k_lit}, _rv_{fi}) < 0) {{ Py_XDECREF(_rv_{fi}); Py_DECREF(_d); return nullptr; }}\n    Py_DECREF(_rv_{fi});\n"
                 ));
             }
             s.push_str("    return _d;\n");

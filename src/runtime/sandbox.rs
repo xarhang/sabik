@@ -111,13 +111,18 @@ pub fn execute_in_sandbox(
     )
     _blocked_events = _tuple((
         "ctypes.dlopen", "ctypes.dlsym", "ctypes.set_errno", "ctypes.call_function",
-        "os.system", "os.posix_spawn", "os.exec", "os.fork", "os.forkpty",
-        "subprocess.Popen", "winreg.SetValue", "winreg.DeleteKey", "winreg.DeleteValue",
+        "os.system", "os.popen", "os.posix_spawn", "os.exec", "os.fork", "os.forkpty",
+        "os.kill", "os.killpg", "fcntl.ioctl", "pty.fork",
+        "subprocess.Popen", "winreg.CreateKey", "winreg.SaveKey",
+        "winreg.SetValue", "winreg.DeleteKey", "winreg.DeleteValue",
     ))
     _blocked_imports = _tuple(("ctypes", "_ctypes", "cffi", "_winapi"))
     _net_events = _tuple((
         "socket.__new__", "socket.connect", "socket.bind", "socket.sendto",
-        "socket.getaddrinfo", "socket.gethostbyname", "urllib.Request", "http.client.connect",
+        "socket.sendmsg", "socket.getaddrinfo", "socket.getnameinfo",
+        "socket.gethostbyname", "socket.gethostbyaddr", "socket.gethostbyname_ex",
+        "urllib.Request", "http.client.connect", "ftplib.connect", "smtplib.connect",
+        "poplib.connect", "imaplib.open", "telnetlib.open", "nntplib.connect",
     ))
     _fs_write_one = _tuple((
         "os.remove", "os.rmdir", "os.mkdir", "os.chmod", "os.chown", "os.truncate", "shutil.rmtree",
@@ -538,6 +543,38 @@ fn install_seccomp_policy(allow_net: bool) -> std::io::Result<()> {
     const SYS_PTRACE: u32 = 117;
 
     const SYS_IO_URING_SETUP: u32 = 425;
+    #[cfg(target_arch = "x86_64")]
+    const SYS_MEMFD_CREATE: u32 = 319;
+    #[cfg(target_arch = "aarch64")]
+    const SYS_MEMFD_CREATE: u32 = 279;
+    #[cfg(target_arch = "x86_64")]
+    const SYS_EXECVEAT: u32 = 322;
+    #[cfg(target_arch = "aarch64")]
+    const SYS_EXECVEAT: u32 = 281;
+    #[cfg(target_arch = "x86_64")]
+    const SYS_PROCESS_VM_READV: u32 = 310;
+    #[cfg(target_arch = "aarch64")]
+    const SYS_PROCESS_VM_READV: u32 = 270;
+    #[cfg(target_arch = "x86_64")]
+    const SYS_PROCESS_VM_WRITEV: u32 = 311;
+    #[cfg(target_arch = "aarch64")]
+    const SYS_PROCESS_VM_WRITEV: u32 = 271;
+    #[cfg(target_arch = "x86_64")]
+    const SYS_USERFAULTFD: u32 = 323;
+    #[cfg(target_arch = "aarch64")]
+    const SYS_USERFAULTFD: u32 = 282;
+    #[cfg(target_arch = "x86_64")]
+    const SYS_BPF: u32 = 321;
+    #[cfg(target_arch = "aarch64")]
+    const SYS_BPF: u32 = 280;
+    #[cfg(target_arch = "x86_64")]
+    const SYS_UNSHARE: u32 = 272;
+    #[cfg(target_arch = "aarch64")]
+    const SYS_UNSHARE: u32 = 97;
+    #[cfg(target_arch = "x86_64")]
+    const SYS_MOUNT: u32 = 165;
+    #[cfg(target_arch = "aarch64")]
+    const SYS_MOUNT: u32 = 40;
 
     const BPF_LD: u16 = 0x00;
     const BPF_W: u16 = 0x00;
@@ -553,7 +590,18 @@ fn install_seccomp_policy(allow_net: bool) -> std::io::Result<()> {
     const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
     const EPERM: u32 = 1;
 
-    let mut denied: Vec<u32> = vec![SYS_PTRACE, SYS_IO_URING_SETUP];
+    let mut denied: Vec<u32> = vec![
+        SYS_PTRACE,
+        SYS_IO_URING_SETUP,
+        SYS_MEMFD_CREATE,
+        SYS_EXECVEAT,
+        SYS_PROCESS_VM_READV,
+        SYS_PROCESS_VM_WRITEV,
+        SYS_USERFAULTFD,
+        SYS_BPF,
+        SYS_UNSHARE,
+        SYS_MOUNT,
+    ];
     if !allow_net {
         denied.push(SYS_SOCKET);
         denied.push(SYS_SOCKETPAIR);
