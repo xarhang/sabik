@@ -339,11 +339,164 @@
     });
   }
 
-  // Docs: sidebar filter, scroll-spy, and Cmd+K / Ctrl+K / `/` Command Palette
+  // Docs: bareJS-style edge-to-edge sidebar, mobile bottom-sheet drawer, inline TOC & instant search
   const docsSections = Array.from(document.querySelectorAll(".docs-section"));
   const filterInput = document.getElementById("docs-filter");
+  const searchResults = document.getElementById("docs-search-results");
   const emptyState = document.getElementById("docs-empty");
-  const navItems = Array.from(document.querySelectorAll(".docs-nav a"));
+  const navItems = Array.from(document.querySelectorAll(".docs-nav a.side-link"));
+  const tocWrap = document.getElementById("docs-toc-wrap");
+  const docsMenu = document.getElementById("docs-menu");
+  const docsMenuToggle = document.getElementById("docs-menu-toggle");
+  const docsMenuClose = document.getElementById("docs-menu-close");
+  const docsBackdrop = document.getElementById("docs-backdrop");
+  const docsSearchToggle = document.getElementById("docs-search-toggle");
+
+  // Build search index across sections (h2 & h3)
+  const docsSearchIndex = [];
+  docsSections.forEach((sec) => {
+    const h2 = sec.querySelector("h2");
+    if (h2) {
+      docsSearchIndex.push({
+        id: sec.id,
+        title: h2.textContent.trim(),
+        snippet: (sec.querySelector("p")?.textContent || "").trim(),
+        hay: (sec.textContent || "").toLowerCase(),
+      });
+    }
+    sec.querySelectorAll("h3").forEach((h3) => {
+      docsSearchIndex.push({
+        id: h3.id || sec.id,
+        title: (h2 ? h2.textContent.split(".")[0] + " · " : "") + h3.textContent.trim(),
+        snippet: h2 ? h2.textContent.trim() : "",
+        hay: (h3.textContent + " " + (h3.nextElementSibling?.textContent || "")).toLowerCase(),
+      });
+    });
+  });
+
+  function setSheetOpen(open) {
+    if (!docsMenu) return;
+    docsMenu.style.transform = "";
+    docsMenu.classList.remove("still");
+    docsMenu.classList.toggle("open", open);
+    document.documentElement.classList.toggle("menu-open", open);
+    if (docsMenuToggle) docsMenuToggle.setAttribute("aria-expanded", String(open));
+  }
+
+  function closeSheet() {
+    setSheetOpen(false);
+    if (docsMenuToggle) docsMenuToggle.focus({ preventScroll: true });
+  }
+
+  function updateInlineToc(activeSecId) {
+    if (!tocWrap || navItems.length === 0) return;
+    const activeLink = navItems.find((a) => a.getAttribute("href") === "#" + activeSecId);
+    const activeSec = document.getElementById(activeSecId);
+    if (!activeLink || !activeSec) {
+      tocWrap.hidden = true;
+      return;
+    }
+    const subHeadings = Array.from(activeSec.querySelectorAll("h3[id]"));
+    if (subHeadings.length === 0) {
+      tocWrap.hidden = true;
+      tocWrap.innerHTML = "";
+      return;
+    }
+    tocWrap.innerHTML = "";
+    subHeadings.forEach((h) => {
+      const a = document.createElement("a");
+      a.className = "toc-link";
+      a.href = "#" + h.id;
+      a.textContent = h.textContent.trim();
+      tocWrap.appendChild(a);
+    });
+    activeLink.insertAdjacentElement("afterend", tocWrap);
+    tocWrap.hidden = false;
+  }
+
+  if (docsSections.length > 0 && navItems.length > 0) {
+    updateInlineToc(docsSections[0].id);
+    navItems.forEach((a) => {
+      a.addEventListener("click", () => {
+        const id = (a.getAttribute("href") || "").replace(/^#/, "");
+        if (id) {
+          navItems.forEach((item) => item.classList.toggle("active", item === a));
+          updateInlineToc(id);
+        }
+      });
+    });
+  }
+
+  if (docsMenu) {
+    if (docsMenuToggle) {
+      docsMenuToggle.addEventListener("click", () => {
+        if (tocWrap && !tocWrap.hidden) {
+          docsMenu.scrollTop = Math.max(
+            0,
+            tocWrap.offsetTop + tocWrap.offsetHeight + 16 - docsMenu.clientHeight
+          );
+        }
+        setSheetOpen(true);
+        if (docsMenuClose) docsMenuClose.focus({ preventScroll: true });
+      });
+    }
+    if (docsMenuClose) docsMenuClose.addEventListener("click", closeSheet);
+    if (docsBackdrop) docsBackdrop.addEventListener("click", closeSheet);
+    // Capture phase: unlock page scroll before anchor jumps
+    docsMenu.addEventListener(
+      "click",
+      (e) => {
+        if (e.target.closest("a") && docsMenu.classList.contains("open")) {
+          setSheetOpen(false);
+        }
+      },
+      true
+    );
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && docsMenu.classList.contains("open")) {
+        closeSheet();
+      }
+    });
+    if (window.matchMedia) {
+      window.matchMedia("(min-width: 821px)").addEventListener("change", (e) => {
+        if (e.matches) setSheetOpen(false);
+      });
+    }
+    // Swipe-down drag gesture on sheet header
+    const sheetHead = docsMenu.querySelector(".sheet-head");
+    if (sheetHead) {
+      let dragFrom = null;
+      sheetHead.addEventListener("pointerdown", (e) => {
+        if (e.target.closest("button")) return;
+        dragFrom = e.clientY;
+        sheetHead.setPointerCapture(e.pointerId);
+        docsMenu.classList.add("still");
+      });
+      sheetHead.addEventListener("pointermove", (e) => {
+        if (dragFrom !== null) {
+          docsMenu.style.transform = `translateY(${Math.max(0, e.clientY - dragFrom)}px)`;
+        }
+      });
+      const endDrag = (e) => {
+        if (dragFrom === null) return;
+        const far = e.type === "pointerup" && e.clientY - dragFrom > 90;
+        dragFrom = null;
+        docsMenu.classList.remove("still");
+        if (far) closeSheet();
+        else docsMenu.style.transform = "";
+      };
+      sheetHead.addEventListener("pointerup", endDrag);
+      sheetHead.addEventListener("pointercancel", endDrag);
+    }
+    if (docsSearchToggle && filterInput) {
+      docsSearchToggle.addEventListener("click", () => {
+        docsMenu.scrollTop = 0;
+        setSheetOpen(true);
+        docsMenu.classList.add("still");
+        filterInput.focus({ preventScroll: true });
+      });
+    }
+  }
 
   if (filterInput && docsSections.length > 0) {
     filterInput.addEventListener("input", () => {
@@ -355,6 +508,52 @@
         if (match) visible += 1;
       });
       if (emptyState) emptyState.style.display = visible === 0 ? "block" : "none";
+
+      if (searchResults) {
+        if (!q) {
+          searchResults.classList.remove("open");
+          searchResults.innerHTML = "";
+          return;
+        }
+        const hits = docsSearchIndex
+          .filter((item) => item.hay.includes(q) || item.title.toLowerCase().includes(q))
+          .slice(0, 10);
+        searchResults.innerHTML = "";
+        if (hits.length === 0) {
+          searchResults.innerHTML =
+            '<div class="docs-search-hit"><small>No matches found</small></div>';
+        } else {
+          hits.forEach((h) => {
+            const a = document.createElement("a");
+            a.className = "docs-search-hit";
+            a.href = "#" + h.id;
+            a.innerHTML =
+              escapeHtml(h.title) +
+              "<small>" +
+              escapeHtml(h.snippet || "#" + h.id) +
+              "</small>";
+            a.addEventListener("click", (ev) => {
+              ev.preventDefault();
+              searchResults.classList.remove("open");
+              filterInput.value = "";
+              docsSections.forEach((sec) => {
+                sec.style.display = "";
+              });
+              if (emptyState) emptyState.style.display = "none";
+              if (docsMenu && docsMenu.classList.contains("open")) {
+                setSheetOpen(false);
+              }
+              const target = document.getElementById(h.id);
+              if (target) {
+                target.scrollIntoView({ behavior: "smooth", block: "start" });
+                history.replaceState(null, "", "#" + h.id);
+              }
+            });
+            searchResults.appendChild(a);
+          });
+        }
+        searchResults.classList.add("open");
+      }
     });
   }
 
@@ -363,10 +562,11 @@
       (entries) => {
         entries.forEach((entry) => {
           if (entry.isIntersecting) {
-            const id = "#" + entry.target.id;
+            const id = entry.target.id;
             navItems.forEach((a) =>
-              a.classList.toggle("active", a.getAttribute("href") === id)
+              a.classList.toggle("active", a.getAttribute("href") === "#" + id)
             );
+            updateInlineToc(id);
           }
         });
       },
@@ -382,26 +582,7 @@
   const openCmdkBtns = document.querySelectorAll("[data-open-cmdk]");
 
   if (cmdkBackdrop && cmdkInput && cmdkResults && docsSections.length > 0) {
-    const index = [];
-    docsSections.forEach((sec) => {
-      const h2 = sec.querySelector("h2");
-      if (h2) {
-        index.push({
-          id: sec.id,
-          title: h2.textContent.trim(),
-          snippet: (sec.querySelector("p")?.textContent || "").trim(),
-          hay: (sec.textContent || "").toLowerCase(),
-        });
-      }
-      sec.querySelectorAll("h3").forEach((h3) => {
-        index.push({
-          id: sec.id,
-          title: (h2 ? h2.textContent.split(".")[0] + " · " : "") + h3.textContent.trim(),
-          snippet: sec.getAttribute("aria-label") || h2?.textContent.trim() || "",
-          hay: (h3.textContent + " " + (h3.nextElementSibling?.textContent || "")).toLowerCase(),
-        });
-      });
-    });
+    const index = docsSearchIndex;
 
     let activeIdx = 0;
     let currentMatches = [];

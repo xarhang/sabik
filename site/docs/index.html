@@ -9,14 +9,15 @@
   <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
   <meta property="og:type" content="article">
   <meta property="og:title" content="Sabik (sabik) Documentation">
-  <meta property="og:description" content="Language guide, C++20 codegen rules, CLI reference, error codes E001-E012, AI MCP/LSP integration, and Linux sandbox model.">
+  <meta property="og:description" content="Language guide, C++20 codegen rules, CLI reference, error codes E001-E012, AI MCP/LSP integration, and cross-OS sandbox model.">
   <meta property="og:url" content="https://xarhang.github.io/sabik/docs/">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap">
   <link rel="stylesheet" href="../assets/style.css">
+  <script>document.documentElement.classList.add('js');</script>
 </head>
-<body>
+<body class="docs-page">
   <header class="site-header">
     <div class="container nav-inner">
       <a class="brand" href="../">
@@ -30,10 +31,6 @@
           <span>Search</span>
           <kbd>/</kbd>
         </button>
-        <button id="mobile-menu-btn" class="btn-icon mobile-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
-          <span>Menu</span>
-        </button>
         <nav id="nav-links" class="nav-links" aria-label="Primary navigation">
           <a href="../">Home</a>
           <a class="active" href="./">Docs</a>
@@ -42,35 +39,66 @@
           <a href="https://github.com/xarhang/sabik">GitHub</a>
         </nav>
         <button id="theme-toggle" class="btn-icon" type="button">Dark</button>
+        <div class="docs-mobile-tools">
+          <button id="docs-search-toggle" class="docs-icon-btn" type="button" aria-label="Search docs">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>
+          </button>
+          <button id="docs-menu-toggle" class="docs-icon-btn burger" type="button" aria-label="Menu" aria-expanded="false" aria-controls="docs-menu"><span></span></button>
+        </div>
       </div>
     </div>
   </header>
 
-  <div class="container docs-layout">
-    <aside class="docs-sidebar" aria-label="Documentation sections">
-      <button class="docs-search-btn" type="button" data-open-cmdk>
-        <span>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          Quick jump...
-        </span>
-        <kbd>Ctrl K</kbd>
-      </button>
-      <input id="docs-filter" class="docs-filter" type="search" placeholder="Filter sections inline..." aria-label="Filter sections inline">
-      <ul class="docs-nav">
-        <li><a class="active" href="#positioning">0. Positioning &amp; Scope</a></li>
-        <li><a href="#install">1. Installation &amp; Editor Setup</a></li>
-        <li><a href="#language">2. .pys Language Guide</a></li>
-        <li><a href="#capabilities">3. @pure, @allow &amp; par_range</a></li>
-        <li><a href="#cpp20">4. C++20 Compiler &amp; Parity</a></li>
-        <li><a href="#cli">5. CLI Reference (18 Commands)</a></li>
-        <li><a href="#errors">6. Error Codes (E001–E012)</a></li>
-        <li><a href="#ai">7. AI Agent &amp; MCP Integration</a></li>
-        <li><a href="#sandbox">8. Cross-OS Sandbox Security Model</a></li>
-      </ul>
+  <div id="docs-backdrop" class="docs-backdrop"></div>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12.3 2.8 2.8L16 9.5"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3 5 14h6l-1 7 8-11h-6z"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 6c-2-1.5-5-2-8-1.5v13c3-.5 6 0 8 1.5 2-1.5 5-2 8-1.5v-13c-3-.5-6 0-8 1.5zM12 6v13"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v6c0 4.5 3 8 7 9 4-1 7-4.5 7-9V6z"/></symbol>
+    <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19h18zM12 10v4M12 16.8v.2"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3v5M12 16v5M3 12h5M16 12h5M12 9l1 2 2 1-2 1-1 2-1-2-2-1 2-1z"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H6zM14 3v5h5M9 13h7M9 17h5"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 11 9-8 9 8M6 9v11h12V9"/></symbol>
+    <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-6 3-11 6"/></symbol>
+  </svg>
+
+  <div class="docs-layout">
+    <aside id="docs-menu" class="docs-sidebar sheet" aria-label="Documentation navigation">
+      <div class="sheet-head">
+        <strong>Documentation</strong>
+        <button id="docs-menu-close" class="sheet-close" type="button" aria-label="Close"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m2 2 10 10M12 2 2 12"/></svg></button>
+      </div>
+      <div class="docs-search-box">
+        <input id="docs-filter" class="docs-filter" type="search" placeholder="Search docs..." autocomplete="off" aria-label="Search documentation">
+        <span class="docs-search-kbd">/</span>
+        <div id="docs-search-results" class="docs-search-results"></div>
+      </div>
+      <div class="side-title">Documentation</div>
+      <div class="group docs-nav">
+        <a class="side-link row active" data-sec="positioning" href="#positioning"><svg class="ico" style="--c:#c084fc" aria-hidden="true"><use href="#i-check"/></svg><span>0. Positioning &amp; Scope</span></a>
+        <a class="side-link row" data-sec="install" href="#install"><svg class="ico" style="--c:#34d399" aria-hidden="true"><use href="#i-bolt"/></svg><span>1. Installation &amp; Editor</span></a>
+        <a class="side-link row" data-sec="language" href="#language"><svg class="ico" style="--c:#38bdf8" aria-hidden="true"><use href="#i-book"/></svg><span>2. .pys Language Guide</span></a>
+        <a class="side-link row" data-sec="capabilities" href="#capabilities"><svg class="ico" style="--c:#34d399" aria-hidden="true"><use href="#i-shield"/></svg><span>3. @pure, @allow &amp; par_range</span></a>
+        <a class="side-link row" data-sec="cpp20" href="#cpp20"><svg class="ico" style="--c:#f5b942" aria-hidden="true"><use href="#i-cpu"/></svg><span>4. C++20 Compiler &amp; Parity</span></a>
+        <a class="side-link row" data-sec="cli" href="#cli"><svg class="ico" style="--c:#fb923c" aria-hidden="true"><use href="#i-list"/></svg><span>5. CLI Reference (18)</span></a>
+        <a class="side-link row" data-sec="errors" href="#errors"><svg class="ico" style="--c:#fb7185" aria-hidden="true"><use href="#i-alert"/></svg><span>6. Error Codes (E001–E012)</span></a>
+        <a class="side-link row" data-sec="ai" href="#ai"><svg class="ico" style="--c:#f5b942" aria-hidden="true"><use href="#i-spark"/></svg><span>7. AI Agent &amp; MCP</span></a>
+        <a class="side-link row" data-sec="sandbox" href="#sandbox"><svg class="ico" style="--c:#fb923c" aria-hidden="true"><use href="#i-lock"/></svg><span>8. Sandbox Security Model</span></a>
+      </div>
+      <nav id="docs-toc-wrap" class="toc-wrap" aria-label="On this page" hidden></nav>
+      <div class="group aside-links">
+        <a class="side-link row" href="../"><svg class="ico" style="--c:#34d399" aria-hidden="true"><use href="#i-home"/></svg><span>Home</span></a>
+        <a class="side-link row" href="../llms.txt"><svg class="ico" style="--c:#f5b942" aria-hidden="true"><use href="#i-file"/></svg><span>llms.txt</span></a>
+        <a class="side-link row" href="../llms-full.txt"><svg class="ico" style="--c:#38bdf8" aria-hidden="true"><use href="#i-file"/></svg><span>llms-full.txt</span></a>
+        <a class="side-link row" href="https://github.com/xarhang/sabik" target="_blank" rel="noopener"><svg class="ico" style="--c:#e8edf7" aria-hidden="true"><use href="#i-branch"/></svg><span>GitHub</span></a>
+      </div>
     </aside>
 
-    <main>
-      <div id="docs-empty" class="docs-empty">No matching documentation sections found. Clear the filter box to show all sections.</div>
+    <main class="docs-main">
+      <div id="docs-empty" class="docs-empty">No matching documentation sections found. Clear the search box to show all sections.</div>
 
       <section id="positioning" class="docs-section">
         <h2>0. Positioning &amp; When to Use Sabik</h2>
@@ -99,8 +127,8 @@ curl -fsSL https://raw.githubusercontent.com/xarhang/sabik/main/install.sh | sh
 # Build from source via crates.io (use --no-default-features for zero libpython link)
 cargo install sabik</code></pre>
 
-        <h3>VS Code / Cursor Extension (Syntax + Live LSP)</h3>
-        <p>A zero-dependency extension lives under <code>editors/vscode/</code>. No <code>npm install</code> is required—install the packaged <code>.vsix</code> from GitHub Releases (or build it with <code>python3 scripts/package_vsix.py --out dist/</code>) and reload your editor to get <code>.pys</code> highlighting, live error diagnostics, Quick Fix code actions, Go to Definition (local &amp; cross-file), auto-complete, and execution-tier hover via <code>sabik lsp</code>:</p>
+        <h3 id="install-vscode">VS Code / Cursor Extension (Syntax + Live LSP)</h3>
+        <p>A zero-dependency extension lives under <code>editors/vscode/</code>. No <code>npm install</code> is required—install the packaged <code>.vsix</code> from GitHub Releases (or build it with <code>python3 scripts/package_vsix.py --out dist/</code>) and reload your editor to get <code>.pys</code> highlighting, live error diagnostics, Quick Fix code actions, Go to Definition (local &amp; cross-file), formatting, inlay hints, cross-file references, auto-complete, and execution-tier hover via <code>sabik lsp</code>:</p>
         <pre data-lang="bash" data-title="Install VS Code extension (.vsix)" data-copy><code>code --install-extension sabik-vscode-0.1.3.vsix
 # Or build locally (Python stdlib only):
 python3 scripts/package_vsix.py --out dist/</code></pre>
@@ -111,10 +139,10 @@ python3 scripts/package_vsix.py --out dist/</code></pre>
         <h2>2. <code>.pys</code> Language Guide</h2>
         <p><code>.pys</code> files enable strict static checking and ergonomic structural types by default. Standard <code>.py</code> files run with full legacy compatibility and can opt into strict mode with <code># sabik: strict</code> on line 1 or <code>--strict</code>.</p>
 
-        <h3>Auto-Imported Prelude (no imports required in <code>.pys</code>)</h3>
+        <h3 id="language-prelude">Auto-Imported Prelude (no imports required in <code>.pys</code>)</h3>
         <p><code>Any</code>, <code>Optional</code>, <code>Union</code>, <code>Callable</code>, <code>Final</code>, <code>Annotated</code>, <code>ClassVar</code>, <code>InitVar</code>, <code>Awaitable</code>, <code>AsyncGenerator</code>, <code>AsyncIterable</code>, <code>Literal</code>, <code>Protocol</code>, <code>Generic</code>, <code>TypeVar</code>, <code>TypeVarTuple</code>, <code>Unpack</code>, <code>ParamSpec</code>, <code>Concatenate</code>, <code>Required</code>, <code>NotRequired</code>, <code>Self</code>, <code>TypeGuard</code>, <code>TypeIs</code>, <code>overload</code>, <code>override</code>, <code>dataclass_transform</code>, <code>NewType</code>, <code>Enum</code>, <code>StrEnum</code>, <code>IntEnum</code>, <code>TypedDict</code>, <code>i64_array</code>, <code>f64_array</code>, <code>memoryview</code>, <code>bytearray</code>, <code>par_range</code>, <code>parse_json</code>, <code>schema_of</code>, <code>@pure</code>, <code>@allow</code>, <code>@fast_math</code>.</p>
 
-        <h3><code>interface</code> &amp; Inline Object Types</h3>
+        <h3 id="language-interfaces"><code>interface</code> &amp; Inline Object Types</h3>
         <pre data-lang="pys" data-title="interfaces.pys" data-lines="true" data-copy><code>interface User:
     name: str
     age: int
@@ -131,10 +159,10 @@ def route(msg: { "from": str, "class": str }) -&gt; str:
           <div><code>interface</code> is a contextual statement keyword lowered with 0-byte offset shift, so using <code>interface</code> as a regular variable name (<code>interface: str = "eth0"</code>) remains valid.</div>
         </div>
 
-        <h3>Generics, <code>Literal</code>, <code>Protocol</code> &amp; <code>@dataclass</code></h3>
+        <h3 id="language-generics">Generics, <code>Literal</code>, <code>Protocol</code> &amp; <code>@dataclass</code></h3>
         <p>Sabik supports <code>Literal[...]</code> values (static checks, runtime <span class="err-code">E009</span>, and JSON Schema <code>"enum"</code> export), PEP 695 <code>type Alias = ...</code>, <code>NewType</code>, <code>Enum</code>/<code>StrEnum</code>/<code>IntEnum</code>, <code>TypeVar("T")</code> / <code>Generic</code> / PEP 695 <code>def f[T]</code> unification, structural <code>Protocol</code> conformance, <code>@dataclass</code> constructors/inheritance, strict keyword arguments (<span class="err-code">E006</span>), and built-in/<code>math</code> method return types. Multi-file <code>.pys</code> packages (<code>examples/multi_file_app/</code>, <code>examples/ai_order_pipeline/</code>) support relative imports (<code>from .models import ...</code>) and auto-stage C++20 native bridges on <code>sabik run main.pys</code>.</p>
 
-        <h3>Narrowing, <code>async</code>/<code>await</code>, and <code>parse_json[T]</code></h3>
+        <h3 id="language-narrowing">Narrowing, <code>async</code>/<code>await</code>, and <code>parse_json[T]</code></h3>
         <pre data-lang="pys" data-title="narrowing_and_json.pys" data-lines="true" data-copy><code>def describe(v: int | str | None) -&gt; str:
     if v is None:
         return "none"
@@ -170,7 +198,7 @@ def read_file(path: str) -&gt; str:
           <li><strong>Floating-point accuracy:</strong> Compiled with <code>-ffp-contract=off</code> by default so FMA contraction never changes IEEE-754 rounding relative to CPython.</li>
           <li><strong>Integer &amp; modulo parity:</strong> Matches Python negative floor division/modulo (<code>-7 // 2 == -4</code>, <code>-7 % 2 == 1</code>), float modulo, and banker's <code>round(2.5) == 2</code>.</li>
           <li><strong>Overflow &amp; traps:</strong> Hardware <code>__builtin_*_overflow</code>, <code>abs(INT64_MIN)</code>, <code>INT64_MIN // -1</code>, out-of-range <code>int(float)</code>, and large left shifts trap cleanly back to Python's arbitrary-precision <code>int</code>. Zero division, <code>range(..., 0)</code>, <code>int(nan)</code>, and out-of-bounds indices raise standard <code>ZeroDivisionError</code>, <code>ValueError</code>, and <code>IndexError</code>.</li>
-          <li><strong>Safe FFI bridge &amp; UTF-8 guard:</strong> Validates buffer <code>ndim == 1</code>, <code>itemsize == 8</code>, type format, <code>readonly</code>, and contiguity; non-ASCII strings and strided views fall back cleanly to Python so <code>ord("ສ") == 3754</code> matches CPython.</li>
+          <li><strong>Safe FFI bridge &amp; UTF-8 guard:</strong> Validates buffer <code>ndim == 1</code>, <code>itemsize</code>, format, <code>readonly</code>, and contiguity; enforces exact non-re-entrant CPython type checks in <code>METH_FASTCALL</code> and <code>ctypes</code> fallbacks; non-ASCII strings and strided views fall back cleanly to Python so <code>ord("ສ") == 3754</code> matches CPython.</li>
         </ul>
       </section>
 
@@ -248,7 +276,7 @@ def read_file(path: str) -&gt; str:
 }</code></pre>
         <p>Agents can load compact rules via <code>sabik docs --llm</code> (&lt;2,000 tokens) or the full single-file spec via <code>sabik docs --llm-full</code> (also hosted at <a href="../llms.txt">/llms.txt</a> and <a href="../llms-full.txt">/llms-full.txt</a>). AI coding agents do <strong>not</strong> require the VS Code extension—they validate and fix code directly via <code>sabik mcp</code> or <code>sabik check --json</code>.</p>
 
-        <h3>Install the Agent Skill (<code>SKILL.md</code>)</h3>
+        <h3 id="ai-skill">Install the Agent Skill (<code>SKILL.md</code>)</h3>
         <p>A portable Agent Skill (<a href="https://github.com/xarhang/sabik/blob/main/skills/sabik/SKILL.md">skills/sabik/SKILL.md</a>) works across Antigravity, Claude Code, Cursor, Codex, and OpenCode:</p>
         <pre data-lang="bash" data-title="Add Sabik Skill to AI Agents" data-copy><code>npx skills add xarhang/sabik
 # Or copy manually into your agent skills folder:
@@ -258,14 +286,14 @@ curl -fsSL https://raw.githubusercontent.com/xarhang/sabik/main/skills/sabik/SKI
       </section>
 
       <section id="sandbox" class="docs-section">
-        <h2>8. Linux Sandbox Security Model (<code>sabik run --sandbox</code>)</h2>
+        <h2>8. Cross-OS Sandbox Security Model (<code>sabik run --sandbox</code>)</h2>
         <p>Inside a forked child process (<code>pre_exec</code>) on Linux (<code>x86_64</code> and <code>aarch64</code>), Sabik layers 5 kernel &amp; runtime controls without affecting the parent <code>sabik</code> / <code>sabik mcp</code> process:</p>
         <ul>
           <li><strong>Environment scrubbing:</strong> <code>env_clear()</code> strips host tokens/keys unless explicitly listed via <code>--allow-env</code>.</li>
           <li><strong>Resource caps (<code>setrlimit</code>):</strong> Limits CPU time (<code>--max-time-ms</code>), address space (<code>--max-mem-mb</code>), file write size (<code>RLIMIT_FSIZE</code> 64 MB), and open descriptors (<code>RLIMIT_NOFILE</code> 128).</li>
           <li><strong>Landlock LSM:</strong> Inode-based filesystem isolation (prevents symlink escapes to <code>/etc/passwd</code>) with explicit <code>--allow-read</code> and <code>--allow-write</code> paths.</li>
-          <li><strong>Seccomp-BPF:</strong> Kills foreign architectures and <code>x32</code>-ABI syscalls, always blocks <code>SYS_ptrace</code> and <code>SYS_io_uring_setup</code>, and blocks <code>SYS_socket</code> &amp; <code>SYS_socketpair</code> (TCP, UDP, UNIX sockets) when <code>--allow-net</code> is omitted.</li>
-          <li><strong>FFI audit hook:</strong> Blocks importing <code>ctypes</code>, <code>_ctypes</code>, <code>cffi</code>, <code>os.system</code>, and <code>subprocess.Popen</code>.</li>
+          <li><strong>Seccomp-BPF:</strong> Kills foreign architectures and <code>x32</code>-ABI syscalls, always blocks <code>ptrace</code>, <code>io_uring_setup</code>, <code>memfd_create</code>, <code>execveat</code>, <code>process_vm_readv</code>/<code>writev</code>, <code>userfaultfd</code>, <code>bpf</code>, <code>unshare</code>, and <code>mount</code>, and blocks <code>socket</code> &amp; <code>socketpair</code> (TCP, UDP, UNIX sockets) when <code>--allow-net</code> is omitted.</li>
+          <li><strong>Closure-isolated audit hook:</strong> Deleted closure capturing immutable allowlists and real stdlib functions (<code>realpath</code>, <code>fspath</code>, <code>O_*</code> flags) blocking <code>ctypes</code>/<code>_ctypes</code>/<code>cffi</code>/<code>_winapi</code>, <code>os.system</code>/<code>popen</code>/<code>kill</code>/<code>fork</code>/<code>posix_spawn</code>, <code>fcntl.ioctl</code>, <code>winreg</code> mutations, and network events when <code>--allow-net</code> is omitted.</li>
         </ul>
         <div class="callout callout-warn">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
