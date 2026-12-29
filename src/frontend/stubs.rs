@@ -20,6 +20,7 @@ pub struct ModuleExportStub {
     pub dataclasses: BTreeMap<String, ObjectShape>,
     pub classes: BTreeMap<String, BTreeMap<String, PysType>>,
     pub class_methods: BTreeMap<String, BTreeMap<String, FunctionSig>>,
+    pub class_parents: BTreeMap<String, Vec<String>>,
     pub variables: BTreeMap<String, PysType>,
     pub type_aliases: BTreeMap<String, PysType>,
     pub enums: BTreeMap<String, PysType>,
@@ -239,7 +240,7 @@ impl StubLoader {
         visited: &mut HashSet<PathBuf>,
         depth: usize,
     ) -> Option<ModuleExportStub> {
-        const MAX_STUB_IMPORT_DEPTH: usize = 4;
+        const MAX_STUB_IMPORT_DEPTH: usize = 6;
         let path = self.find_module_file_with_level(module_name, level)?;
         let is_site_pkg = self.site_packages.iter().any(|sp| path.starts_with(sp));
         if let Ok(meta) = std::fs::metadata(&path) {
@@ -290,7 +291,32 @@ impl StubLoader {
         let mut imported_protos: BTreeMap<String, ProtocolShape> = BTreeMap::new();
         let mut imported_aliases: BTreeMap<String, PysType> = BTreeMap::new();
         let mut sig_buf = String::new();
-        for stmt in &parsed.module.body {
+        let mut flat_stmts: Vec<&Stmt> = Vec::new();
+        fn collect_stub_stmts<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a Stmt>) {
+            for stmt in stmts {
+                match stmt {
+                    Stmt::If(if_stmt) => {
+                        collect_stub_stmts(&if_stmt.body, out);
+                        for clause in &if_stmt.elif_else_clauses {
+                            collect_stub_stmts(&clause.body, out);
+                        }
+                    }
+                    Stmt::Try(t) => {
+                        collect_stub_stmts(&t.body, out);
+                        for h in &t.handlers {
+                            let ruff_python_ast::ExceptHandler::ExceptHandler(eh) = h;
+                            collect_stub_stmts(&eh.body, out);
+                        }
+                        collect_stub_stmts(&t.orelse, out);
+                        collect_stub_stmts(&t.finalbody, out);
+                    }
+                    other => out.push(other),
+                }
+            }
+        }
+        collect_stub_stmts(&parsed.module.body, &mut flat_stmts);
+
+        for stmt in &flat_stmts {
             match stmt {
                 Stmt::ImportFrom(imp) => {
                     let dep_name = imp
@@ -350,12 +376,15 @@ impl StubLoader {
                                     let nt = PysType::NewType(n.id.to_string(), Box::new(base));
                                     sig_buf.push_str(&format!("newtype {}={};", n.id, nt));
                                     stub.type_aliases.insert(n.id.to_string(), nt);
-                                } else if matches!(call.func.as_ref(), Expr::Name(fn_n) if fn_n.id.as_str() == "ParamSpec")
+                                } else if matches!(call.func.as_ref(), Expr::Name(fn_n) if matches!(fn_n.id.as_str(), "ParamSpec" | "TypeVar" | "TypeVarTuple"))
                                 {
-                                    stub.type_aliases.insert(
-                                        n.id.to_string(),
-                                        PysType::ParamSpec(n.id.to_string()),
-                                    );
+                                    let tv = if matches!(call.func.as_ref(), Expr::Name(fn_n) if fn_n.id.as_str() == "ParamSpec")
+                                    {
+                                        PysType::ParamSpec(n.id.to_string())
+                                    } else {
+                                        PysType::TypeVar(n.id.to_string())
+                                    };
+                                    stub.type_aliases.insert(n.id.to_string(), tv);
                                 }
                             } else if is_likely_type_alias_rhs(&a.value) {
                                 let ty = quick_resolve_type(&a.value, &[]);
@@ -516,7 +545,18 @@ impl StubLoader {
                             sig_buf.push_str(&format!("class {}:{};", cname, attrs.len()));
                         }
                         stub.classes.insert(cname.clone(), attrs);
-                        stub.class_methods.insert(cname, methods);
+                        stub.class_methods.insert(cname.clone(), methods);
+                        let parents: Vec<String> = c
+                            .bases()
+                            .iter()
+                            .filter_map(|b| match b {
+                                Expr::Name(n) => Some(n.id.to_string()),
+                                _ => None,
+                            })
+                            .collect();
+                        if !parents.is_empty() {
+                            stub.class_parents.insert(cname, parents);
+                        }
                     }
                 }
                 Stmt::AnnAssign(aa) => {
@@ -604,6 +644,14 @@ impl StubLoader {
                 let mut seen = HashSet::new();
                 p.ty = resolve_intra_stub_type(&p.ty, &ifaces, &protos, &aliases, &mut seen);
             }
+            if let Some(vt) = f.vararg_ty.as_mut() {
+                let mut seen = HashSet::new();
+                *vt = resolve_intra_stub_type(vt, &ifaces, &protos, &aliases, &mut seen);
+            }
+            if let Some(kt) = f.kwarg_ty.as_mut() {
+                let mut seen = HashSet::new();
+                *kt = resolve_intra_stub_type(kt, &ifaces, &protos, &aliases, &mut seen);
+            }
             let mut seen = HashSet::new();
             f.return_type =
                 resolve_intra_stub_type(&f.return_type, &ifaces, &protos, &aliases, &mut seen);
@@ -631,6 +679,14 @@ impl StubLoader {
                 for p in &mut m.params {
                     let mut seen = HashSet::new();
                     p.ty = resolve_intra_stub_type(&p.ty, &ifaces, &protos, &aliases, &mut seen);
+                }
+                if let Some(vt) = m.vararg_ty.as_mut() {
+                    let mut seen = HashSet::new();
+                    *vt = resolve_intra_stub_type(vt, &ifaces, &protos, &aliases, &mut seen);
+                }
+                if let Some(kt) = m.kwarg_ty.as_mut() {
+                    let mut seen = HashSet::new();
+                    *kt = resolve_intra_stub_type(kt, &ifaces, &protos, &aliases, &mut seen);
                 }
                 let mut seen = HashSet::new();
                 m.return_type =
@@ -729,12 +785,17 @@ fn resolve_intra_stub_type(
         PysType::AsyncIterable(t) => PysType::AsyncIterable(Box::new(resolve_intra_stub_type(
             t, ifaces, protos, aliases, seen,
         ))),
-        PysType::Callable { params, ret } => PysType::Callable {
+        PysType::Callable {
+            params,
+            ret,
+            min_params,
+        } => PysType::Callable {
             params: params
                 .iter()
                 .map(|p| resolve_intra_stub_type(p, ifaces, protos, aliases, seen))
                 .collect(),
             ret: Box::new(resolve_intra_stub_type(ret, ifaces, protos, aliases, seen)),
+            min_params: *min_params,
         },
         other => other.clone(),
     }
@@ -900,9 +961,12 @@ fn quick_resolve_type_d(expr: &Expr, type_params: &[String], depth: usize) -> Py
                         type_params,
                         depth + 1,
                     ))),
-                    "list" | "List" | "Sequence" | "MutableSequence" => PysType::List(Box::new(
-                        quick_resolve_type_d(&s.slice, type_params, depth + 1),
-                    )),
+                    "list" | "List" | "Sequence" | "MutableSequence" | "Deque" | "deque"
+                    | "Collection" | "Reversible" => PysType::List(Box::new(quick_resolve_type_d(
+                        &s.slice,
+                        type_params,
+                        depth + 1,
+                    ))),
                     "Iterable" | "Iterator" | "Generator" => {
                         let y = match s.slice.as_ref() {
                             Expr::Tuple(t) if !t.elts.is_empty() => {
@@ -985,12 +1049,14 @@ fn quick_resolve_type_d(expr: &Expr, type_params: &[String], depth: usize) -> Py
                                 return PysType::Callable {
                                     params,
                                     ret: Box::new(ret),
+                                    min_params: None,
                                 };
                             }
                         }
                         PysType::Callable {
                             params: Vec::new(),
                             ret: Box::new(PysType::Any),
+                            min_params: None,
                         }
                     }
                     "Union" => {

@@ -53,6 +53,7 @@ pub fn check_and_build_hir(
         imported_fn_effects: BTreeMap::new(),
         module_stubs: BTreeMap::new(),
         exhaustive_match_starts: HashSet::new(),
+        noreturn_stmt_starts: HashSet::new(),
         narrowed_orig_stack: Vec::new(),
     };
     let hir = checker.run(module);
@@ -85,6 +86,7 @@ struct TypeChecker<'a> {
     imported_fn_effects: BTreeMap<String, BTreeSet<String>>,
     module_stubs: BTreeMap<String, ModuleExportStub>,
     exhaustive_match_starts: HashSet<u32>,
+    noreturn_stmt_starts: HashSet<u32>,
     narrowed_orig_stack: Vec<BTreeMap<String, PysType>>,
 }
 
@@ -426,6 +428,24 @@ impl<'a> TypeChecker<'a> {
         if let Some(st) = &stub {
             self.imported_sig_hashes
                 .insert(mod_name.clone(), st.sig_sha256.clone());
+            for (pn, pr) in &st.protocols {
+                self.env
+                    .protocols
+                    .entry(pn.clone())
+                    .or_insert_with(|| pr.clone());
+            }
+            for (an, at) in &st.type_aliases {
+                self.env
+                    .type_aliases
+                    .entry(an.clone())
+                    .or_insert_with(|| at.clone());
+            }
+            for (pc, pp) in &st.class_parents {
+                self.env
+                    .class_parents
+                    .entry(pc.clone())
+                    .or_insert_with(|| pp.clone());
+            }
         }
 
         let mut imported_names = Vec::new();
@@ -466,6 +486,17 @@ impl<'a> TypeChecker<'a> {
                                     ty: PysType::Callable {
                                         params: first.params.iter().map(|p| p.ty.clone()).collect(),
                                         ret: Box::new(first.return_type.clone()),
+                                        min_params: if first.is_variadic {
+                                            None
+                                        } else {
+                                            Some(
+                                                first
+                                                    .params
+                                                    .iter()
+                                                    .filter(|p| !p.has_default && !p.is_kwonly)
+                                                    .count(),
+                                            )
+                                        },
                                     },
                                     is_explicit_annotation: true,
                                     is_final: false,
@@ -491,6 +522,17 @@ impl<'a> TypeChecker<'a> {
                             ty: PysType::Callable {
                                 params: resolved_sig.params.iter().map(|p| p.ty.clone()).collect(),
                                 ret: Box::new(resolved_sig.return_type.clone()),
+                                min_params: if resolved_sig.is_variadic {
+                                    None
+                                } else {
+                                    Some(
+                                        resolved_sig
+                                            .params
+                                            .iter()
+                                            .filter(|p| !p.has_default && !p.is_kwonly)
+                                            .count(),
+                                    )
+                                },
                             },
                             is_explicit_annotation: true,
                             is_final: false,
@@ -597,6 +639,21 @@ impl<'a> TypeChecker<'a> {
                     if let Some(enum_val_ty) = st.enums.get(&orig) {
                         self.env.enums.insert(bind.clone(), enum_val_ty.clone());
                     }
+                    if let Some(parents) = st.class_parents.get(&orig) {
+                        self.env.class_parents.insert(bind.clone(), parents.clone());
+                        if bind != orig {
+                            self.env
+                                .class_parents
+                                .entry(orig.clone())
+                                .or_insert_with(|| parents.clone());
+                        }
+                    }
+                    for (pc, pp) in &st.class_parents {
+                        self.env
+                            .class_parents
+                            .entry(pc.clone())
+                            .or_insert_with(|| pp.clone());
+                    }
                     self.env.classes.insert(bind.clone(), attrs.clone());
                     if let Some(ms) = st.class_methods.get(&orig) {
                         self.env.class_methods.insert(bind.clone(), ms.clone());
@@ -644,36 +701,80 @@ impl<'a> TypeChecker<'a> {
     }
 
     fn resolve_imported_type(&self, ty: &PysType) -> PysType {
+        let mut seen = HashSet::new();
+        self.resolve_imported_type_inner(ty, &mut seen, 0)
+    }
+
+    fn resolve_imported_type_inner(
+        &self,
+        ty: &PysType,
+        seen: &mut HashSet<String>,
+        depth: usize,
+    ) -> PysType {
+        if depth > 2 {
+            return ty.clone();
+        }
         match ty {
             PysType::Class(name) => {
                 if let Some(sh) = self.env.interfaces.get(name) {
                     PysType::Object(sh.clone())
                 } else if let Some(pr) = self.env.protocols.get(name) {
                     PysType::Protocol(pr.clone())
+                } else if let Some(al) = self.env.type_aliases.get(name) {
+                    if seen.insert(name.clone()) {
+                        let res = self.resolve_imported_type_inner(al, seen, depth + 1);
+                        seen.remove(name);
+                        res
+                    } else {
+                        ty.clone()
+                    }
                 } else {
                     ty.clone()
                 }
             }
-            PysType::List(t) => PysType::List(Box::new(self.resolve_imported_type(t))),
-            PysType::Set(t) => PysType::Set(Box::new(self.resolve_imported_type(t))),
+            PysType::List(t) => PysType::List(Box::new(self.resolve_imported_type_inner(
+                t,
+                seen,
+                depth + 1,
+            ))),
+            PysType::Set(t) => PysType::Set(Box::new(self.resolve_imported_type_inner(
+                t,
+                seen,
+                depth + 1,
+            ))),
             PysType::Dict(k, v) => PysType::Dict(
-                Box::new(self.resolve_imported_type(k)),
-                Box::new(self.resolve_imported_type(v)),
+                Box::new(self.resolve_imported_type_inner(k, seen, depth + 1)),
+                Box::new(self.resolve_imported_type_inner(v, seen, depth + 1)),
             ),
-            PysType::Tuple(ts) => {
-                PysType::Tuple(ts.iter().map(|t| self.resolve_imported_type(t)).collect())
-            }
-            PysType::VarTuple(t) => PysType::VarTuple(Box::new(self.resolve_imported_type(t))),
-            PysType::Union(ts) => {
-                PysType::union(ts.iter().map(|t| self.resolve_imported_type(t)).collect())
-            }
-            PysType::Awaitable(t) => PysType::Awaitable(Box::new(self.resolve_imported_type(t))),
-            PysType::Callable { params, ret } => PysType::Callable {
+            PysType::Tuple(ts) => PysType::Tuple(
+                ts.iter()
+                    .map(|t| self.resolve_imported_type_inner(t, seen, depth + 1))
+                    .collect(),
+            ),
+            PysType::VarTuple(t) => PysType::VarTuple(Box::new(self.resolve_imported_type_inner(
+                t,
+                seen,
+                depth + 1,
+            ))),
+            PysType::Union(ts) => PysType::union(
+                ts.iter()
+                    .map(|t| self.resolve_imported_type_inner(t, seen, depth + 1))
+                    .collect(),
+            ),
+            PysType::Awaitable(t) => PysType::Awaitable(Box::new(
+                self.resolve_imported_type_inner(t, seen, depth + 1),
+            )),
+            PysType::Callable {
+                params,
+                ret,
+                min_params,
+            } => PysType::Callable {
                 params: params
                     .iter()
-                    .map(|p| self.resolve_imported_type(p))
+                    .map(|p| self.resolve_imported_type_inner(p, seen, depth + 1))
                     .collect(),
-                ret: Box::new(self.resolve_imported_type(ret)),
+                ret: Box::new(self.resolve_imported_type_inner(ret, seen, depth + 1)),
+                min_params: *min_params,
             },
             other => other.clone(),
         }
@@ -1287,6 +1388,16 @@ impl<'a> TypeChecker<'a> {
             f.name.to_string(),
             VarBinding {
                 ty: PysType::Callable {
+                    min_params: if f.parameters.vararg.is_some() {
+                        None
+                    } else {
+                        Some(
+                            params
+                                .iter()
+                                .filter(|p| !p.has_default && !p.is_kwonly)
+                                .count(),
+                        )
+                    },
                     params: params.into_iter().map(|p| p.ty).collect(),
                     ret: Box::new(return_type),
                 },
@@ -1402,18 +1513,38 @@ impl<'a> TypeChecker<'a> {
                         .as_deref()
                         .map(|a| self.resolve_type_expr(a))
                         .unwrap_or(PysType::Any);
+                    let bound_ty = match kt {
+                        PysType::Object(_) => kt,
+                        other => PysType::Dict(Box::new(PysType::Str), Box::new(other)),
+                    };
                     self.env.define(
                         kw.name.to_string(),
                         VarBinding {
-                            ty: PysType::Dict(Box::new(PysType::Str), Box::new(kt)),
+                            ty: bound_ty,
                             is_explicit_annotation: kw.annotation.is_some(),
                             is_final: false,
                         },
                     );
                 }
                 self.collect_nested_imports(&f.body);
+                let mut deferred_fns: Vec<(&ast::StmtFunctionDef, Option<FunctionSig>)> =
+                    Vec::new();
                 for body_stmt in &f.body {
-                    self.check_stmt(body_stmt, false);
+                    if let Stmt::FunctionDef(nf) = body_stmt {
+                        let prev = self.register_nested_fn_sig_only(nf);
+                        deferred_fns.push((nf, prev));
+                    } else {
+                        self.check_stmt(body_stmt, false);
+                    }
+                }
+                for (nf, prev) in deferred_fns {
+                    self.check_nested_fn_body(nf);
+                    let nname = nf.name.to_string();
+                    if let Some(old) = prev {
+                        self.env.functions.insert(nname, old);
+                    } else {
+                        self.env.functions.remove(&nname);
+                    }
                 }
                 self.env.pop_scope();
 
@@ -1554,10 +1685,14 @@ impl<'a> TypeChecker<'a> {
         }
         if let Some(kw) = &f.parameters.kwarg {
             let kt = sig.kwarg_ty.clone().unwrap_or(PysType::Any);
+            let bound_ty = match kt {
+                PysType::Object(_) => kt,
+                other => PysType::Dict(Box::new(PysType::Str), Box::new(other)),
+            };
             self.env.define(
                 kw.name.to_string(),
                 VarBinding {
-                    ty: PysType::Dict(Box::new(PysType::Str), Box::new(kt)),
+                    ty: bound_ty,
                     is_explicit_annotation: kw.annotation.is_some(),
                     is_final: false,
                 },
@@ -1565,8 +1700,23 @@ impl<'a> TypeChecker<'a> {
         }
 
         self.collect_nested_imports(&f.body);
+        let mut deferred_fns: Vec<(&ast::StmtFunctionDef, Option<FunctionSig>)> = Vec::new();
         for stmt in &f.body {
-            self.check_stmt(stmt, false);
+            if let Stmt::FunctionDef(nf) = stmt {
+                let prev = self.register_nested_fn_sig_only(nf);
+                deferred_fns.push((nf, prev));
+            } else {
+                self.check_stmt(stmt, false);
+            }
+        }
+        for (nf, prev) in deferred_fns {
+            self.check_nested_fn_body(nf);
+            let nname = nf.name.to_string();
+            if let Some(old) = prev {
+                self.env.functions.insert(nname, old);
+            } else {
+                self.env.functions.remove(&nname);
+            }
         }
 
         self.env.pop_scope();
@@ -1628,7 +1778,11 @@ impl<'a> TypeChecker<'a> {
                     PysType::NoneType | PysType::Any | PysType::Unknown | PysType::Never
                 )
                 && !is_stub_body(&f.body)
-                && !stmts_always_return(&f.body, &self.exhaustive_match_starts)
+                && !stmts_always_return(
+                    &f.body,
+                    &self.exhaustive_match_starts,
+                    &self.noreturn_stmt_starts,
+                )
             {
                 let pos = self
                     .sm
@@ -1681,6 +1835,53 @@ impl<'a> TypeChecker<'a> {
         hf
     }
 
+    fn register_nested_fn_sig_only(&mut self, f: &ast::StmtFunctionDef) -> Option<FunctionSig> {
+        let fn_name = f.name.to_string();
+        let prev_fn = self.env.functions.get(&fn_name).cloned();
+        self.register_function_sig(f);
+        if let Some(ns) = self.env.functions.get(&fn_name).cloned() {
+            let callable_ty = PysType::Callable {
+                params: ns.params.iter().map(|p| p.ty.clone()).collect(),
+                ret: Box::new(ns.return_type.clone()),
+                min_params: if ns.is_variadic {
+                    None
+                } else {
+                    Some(
+                        ns.params
+                            .iter()
+                            .filter(|p| !p.has_default && !p.is_kwonly)
+                            .count(),
+                    )
+                },
+            };
+            self.env.define(
+                fn_name,
+                VarBinding {
+                    ty: callable_ty,
+                    is_explicit_annotation: false,
+                    is_final: false,
+                },
+            );
+        }
+        prev_fn
+    }
+
+    fn check_nested_fn_body(&mut self, f: &ast::StmtFunctionDef) {
+        let prev_name = self.current_fn_name.clone();
+        let prev_callees = std::mem::take(&mut self.current_fn_callees);
+        let prev_loop = self.current_fn_has_loop;
+        let prev_par = self.current_fn_has_par_range;
+        let prev_rets = std::mem::take(&mut self.current_fn_return_types);
+        let prev_exp = self.current_fn_expected_ret.clone();
+        let _ = self.check_function(f);
+        self.current_fn_name = prev_name;
+        self.current_fn_callees = prev_callees;
+        self.current_fn_has_loop = prev_loop;
+        self.current_fn_has_par_range = prev_par;
+        self.current_fn_return_types = prev_rets;
+        self.current_fn_expected_ret = prev_exp;
+    }
+
     fn check_stmt(&mut self, stmt: &Stmt, is_top_level: bool) {
         match stmt {
             Stmt::AnnAssign(aa) => {
@@ -1699,19 +1900,30 @@ impl<'a> TypeChecker<'a> {
                     }
                     return;
                 }
+                let is_bare_final =
+                    matches!(aa.annotation.as_ref(), Expr::Name(n) if n.id.as_str() == "Final");
                 let is_final_ann = is_final_type_expr(&aa.annotation);
-                let declared = self.resolve_type_expr(&aa.annotation);
-                if let Some(val) = &aa.value {
-                    let val_ty = self.infer_expr(val, Some(&declared));
-                    if self.strict_mode {
-                        self.validate_assignment_value(
-                            val,
-                            &val_ty,
-                            &declared,
-                            usize::from(val.range().start()),
-                        );
+                let declared = if is_bare_final {
+                    if let Some(val) = &aa.value {
+                        self.infer_expr(val, None)
+                    } else {
+                        PysType::Any
                     }
-                }
+                } else {
+                    let dec = self.resolve_type_expr(&aa.annotation);
+                    if let Some(val) = &aa.value {
+                        let val_ty = self.infer_expr(val, Some(&dec));
+                        if self.strict_mode {
+                            self.validate_assignment_value(
+                                val,
+                                &val_ty,
+                                &dec,
+                                usize::from(val.range().start()),
+                            );
+                        }
+                    }
+                    dec
+                };
                 if let Expr::Name(n) = aa.target.as_ref() {
                     let name = n.id.to_string();
                     if self.strict_mode {
@@ -1832,7 +2044,11 @@ impl<'a> TypeChecker<'a> {
                     .push((rt, usize::from(r.range().start())));
             }
             Stmt::Expr(e) => {
-                self.infer_expr(&e.value, None);
+                let ty = self.infer_expr(&e.value, None);
+                if ty == PysType::Never {
+                    self.noreturn_stmt_starts
+                        .insert(u32::from(stmt.range().start()));
+                }
             }
             Stmt::If(if_stmt) => {
                 self.infer_expr(&if_stmt.test, None);
@@ -1859,30 +2075,75 @@ impl<'a> TypeChecker<'a> {
                     );
                 }
                 self.narrowed_orig_stack.push(orig_map);
+                let mut deferred_fns: Vec<(&ast::StmtFunctionDef, Option<FunctionSig>)> =
+                    Vec::new();
                 for s in &if_stmt.body {
-                    self.check_stmt(s, false);
+                    if let Stmt::FunctionDef(f) = s {
+                        let prev = self.register_nested_fn_sig_only(f);
+                        deferred_fns.push((f, prev));
+                    } else {
+                        self.check_stmt(s, false);
+                    }
+                }
+                for (f, prev) in deferred_fns {
+                    self.check_nested_fn_body(f);
+                    let fn_name = f.name.to_string();
+                    if let Some(old) = prev {
+                        self.env.functions.insert(fn_name, old);
+                    } else {
+                        self.env.functions.remove(&fn_name);
+                    }
                 }
                 let orig_map = self.narrowed_orig_stack.pop().unwrap_or_default();
                 let popped = self.env.pop_scope_returning();
                 let mut reassigned_non_none: Vec<(String, PysType)> = Vec::new();
                 for (k, b) in popped {
+                    let is_none_narrow = facts
+                        .when_true
+                        .iter()
+                        .any(|(v, t)| v == &k && *t == PysType::NoneType)
+                        || facts.when_false.iter().any(|(v, _)| v == &k);
                     if branch_narrowed.contains(&k) {
-                        if if_stmt.elif_else_clauses.is_empty()
-                            && facts
-                                .when_true
-                                .iter()
-                                .any(|(v, t)| v == &k && *t == PysType::NoneType)
-                            && b.ty != PysType::NoneType
-                            && !b.ty.is_optional()
-                        {
-                            if let Some(orig_ty) = orig_map.get(&k) {
-                                reassigned_non_none
-                                    .push((k, PysType::union(vec![orig_ty.strip_none(), b.ty])));
+                        if if_stmt.elif_else_clauses.is_empty() {
+                            if let Some((_, target_ty)) =
+                                facts.when_false.iter().find(|(v, _)| v == &k)
+                            {
+                                if self.env.is_assignable(&b.ty, target_ty) {
+                                    reassigned_non_none.push((k, target_ty.clone()));
+                                    continue;
+                                }
+                            }
+                            if is_none_narrow && b.ty != PysType::NoneType && !b.ty.is_optional() {
+                                if let Some(orig_ty) = orig_map.get(&k) {
+                                    reassigned_non_none.push((
+                                        k,
+                                        PysType::union(vec![orig_ty.strip_none(), b.ty]),
+                                    ));
+                                }
                             }
                         }
                         continue;
                     }
                     if self.env.lookup(&k).is_some() {
+                        if if_stmt.elif_else_clauses.is_empty() {
+                            if let Some((_, target_ty)) =
+                                facts.when_false.iter().find(|(v, _)| v == &k)
+                            {
+                                if self.env.is_assignable(&b.ty, target_ty) {
+                                    reassigned_non_none.push((k, target_ty.clone()));
+                                    continue;
+                                }
+                            }
+                            if is_none_narrow && b.ty != PysType::NoneType && !b.ty.is_optional() {
+                                let orig_ty = self
+                                    .env
+                                    .lookup(&k)
+                                    .map(|ob| ob.ty.clone())
+                                    .unwrap_or(PysType::Any);
+                                reassigned_non_none
+                                    .push((k, PysType::union(vec![orig_ty.strip_none(), b.ty])));
+                            }
+                        }
                         continue;
                     }
                     hoisted
@@ -1897,8 +2158,11 @@ impl<'a> TypeChecker<'a> {
                 }
 
                 // Early-return narrowing: `if x is None: return ...` / `if not isinstance(x, T): return`
-                let body_always_returns =
-                    stmts_always_return(&if_stmt.body, &self.exhaustive_match_starts);
+                let body_always_returns = stmts_always_return(
+                    &if_stmt.body,
+                    &self.exhaustive_match_starts,
+                    &self.noreturn_stmt_starts,
+                );
                 if body_always_returns && if_stmt.elif_else_clauses.is_empty() {
                     for (var, narrowed_ty) in &facts.when_false {
                         self.env.define(
@@ -1911,12 +2175,11 @@ impl<'a> TypeChecker<'a> {
                         );
                     }
                 } else if !body_always_returns && if_stmt.elif_else_clauses.is_empty() {
-                    // `if x is None: x = make_x()` guarantees `x` is non-None afterwards
-                    for (var, new_ty) in reassigned_non_none {
+                    for (var, new_ty) in &reassigned_non_none {
                         self.env.define(
-                            var,
+                            var.clone(),
                             VarBinding {
-                                ty: new_ty,
+                                ty: new_ty.clone(),
                                 is_explicit_annotation: false,
                                 is_final: false,
                             },
@@ -1926,29 +2189,28 @@ impl<'a> TypeChecker<'a> {
 
                 let mut prev_neg = facts.when_false;
                 for clause in &if_stmt.elif_else_clauses {
+                    self.env.push_scope();
+                    let mut clause_narrowed: std::collections::HashSet<String> =
+                        std::collections::HashSet::new();
+                    for (var, narrowed_ty) in &prev_neg {
+                        clause_narrowed.insert(var.clone());
+                        self.env.define(
+                            var.clone(),
+                            VarBinding {
+                                ty: narrowed_ty.clone(),
+                                is_explicit_annotation: false,
+                                is_final: false,
+                            },
+                        );
+                    }
                     let clause_facts = if let Some(t) = &clause.test {
                         self.infer_expr(t, None);
                         Some(extract_narrowing(t, &self.env))
                     } else {
                         None
                     };
-                    self.env.push_scope();
-                    let mut clause_narrowed: std::collections::HashSet<String> =
-                        std::collections::HashSet::new();
                     if let Some(cf) = &clause_facts {
                         for (var, narrowed_ty) in &cf.when_true {
-                            clause_narrowed.insert(var.clone());
-                            self.env.define(
-                                var.clone(),
-                                VarBinding {
-                                    ty: narrowed_ty.clone(),
-                                    is_explicit_annotation: false,
-                                    is_final: false,
-                                },
-                            );
-                        }
-                    } else {
-                        for (var, narrowed_ty) in &prev_neg {
                             clause_narrowed.insert(var.clone());
                             self.env.define(
                                 var.clone(),
@@ -2062,8 +2324,24 @@ impl<'a> TypeChecker<'a> {
                         self.bind_loop_target(opt, &enter_ty);
                     }
                 }
+                let mut deferred_fns: Vec<(&ast::StmtFunctionDef, Option<FunctionSig>)> =
+                    Vec::new();
                 for s in &w.body {
-                    self.check_stmt(s, false);
+                    if let Stmt::FunctionDef(nf) = s {
+                        let prev = self.register_nested_fn_sig_only(nf);
+                        deferred_fns.push((nf, prev));
+                    } else {
+                        self.check_stmt(s, false);
+                    }
+                }
+                for (nf, prev) in deferred_fns {
+                    self.check_nested_fn_body(nf);
+                    let nname = nf.name.to_string();
+                    if let Some(old) = prev {
+                        self.env.functions.insert(nname, old);
+                    } else {
+                        self.env.functions.remove(&nname);
+                    }
                 }
             }
             Stmt::Try(t) => {
@@ -2193,38 +2471,10 @@ impl<'a> TypeChecker<'a> {
                 }
             }
             Stmt::FunctionDef(f) => {
+                let prev = self.register_nested_fn_sig_only(f);
+                self.check_nested_fn_body(f);
                 let fn_name = f.name.to_string();
-                let prev_fn = self.env.functions.get(&fn_name).cloned();
-                self.register_function_sig(f);
-                let nested_sig = self.env.functions.get(&fn_name).cloned();
-                if let Some(ns) = &nested_sig {
-                    let callable_ty = PysType::Callable {
-                        params: ns.params.iter().map(|p| p.ty.clone()).collect(),
-                        ret: Box::new(ns.return_type.clone()),
-                    };
-                    self.env.define(
-                        fn_name.clone(),
-                        VarBinding {
-                            ty: callable_ty,
-                            is_explicit_annotation: false,
-                            is_final: false,
-                        },
-                    );
-                }
-                let prev_name = self.current_fn_name.clone();
-                let prev_callees = std::mem::take(&mut self.current_fn_callees);
-                let prev_loop = self.current_fn_has_loop;
-                let prev_par = self.current_fn_has_par_range;
-                let prev_rets = std::mem::take(&mut self.current_fn_return_types);
-                let prev_exp = self.current_fn_expected_ret.clone();
-                let _ = self.check_function(f);
-                self.current_fn_name = prev_name;
-                self.current_fn_callees = prev_callees;
-                self.current_fn_has_loop = prev_loop;
-                self.current_fn_has_par_range = prev_par;
-                self.current_fn_return_types = prev_rets;
-                self.current_fn_expected_ret = prev_exp;
-                if let Some(old) = prev_fn {
+                if let Some(old) = prev {
                     self.env.functions.insert(fn_name, old);
                 } else {
                     self.env.functions.remove(&fn_name);
@@ -2389,11 +2639,30 @@ impl<'a> TypeChecker<'a> {
                     }
                 }
             }
+            Expr::Attribute(a) => {
+                if let Expr::Name(vn) = a.value.as_ref() {
+                    if vn.id.as_str() == "self" {
+                        let key = format!("self.{}", a.attr.as_str());
+                        self.env.define(
+                            key,
+                            VarBinding {
+                                ty: val_ty.clone(),
+                                is_explicit_annotation: false,
+                                is_final: false,
+                            },
+                        );
+                    }
+                }
+            }
             _ => {}
         }
     }
 
     fn check_assignable_reason(&self, actual: &PysType, expected: &PysType) -> Result<(), String> {
+        let act_res = self.resolve_imported_type(actual);
+        let exp_res = self.resolve_imported_type(expected);
+        let actual = &act_res;
+        let expected = &exp_res;
         if matches!(actual, PysType::Any | PysType::Unknown | PysType::Never)
             || matches!(expected, PysType::Any | PysType::Unknown)
         {
@@ -2410,6 +2679,14 @@ impl<'a> TypeChecker<'a> {
         }
         if let (PysType::Class(sub), PysType::Class(sup)) = (actual, expected) {
             if self.env.is_subclass(sub, sup) {
+                return Ok(());
+            }
+        }
+        if let PysType::Union(src_items) = actual {
+            if src_items
+                .iter()
+                .all(|s| self.check_assignable_reason(s, expected).is_ok())
+            {
                 return Ok(());
             }
         }
@@ -2592,30 +2869,47 @@ impl<'a> TypeChecker<'a> {
                 }
             }
             Expr::Set(s) => {
-                let elem_tys: Vec<PysType> = s
-                    .elts
-                    .iter()
-                    .map(|e| match e {
-                        Expr::Starred(st) => {
-                            let it = self.infer_expr(&st.value, None);
-                            self.iter_elem_type(&it)
-                        }
-                        other => self.infer_expr(other, None),
-                    })
-                    .collect();
-                PysType::Set(Box::new(PysType::union(elem_tys)))
+                if s.elts.is_empty() {
+                    if let Some(PysType::Set(inner)) = expected {
+                        PysType::Set(inner.clone())
+                    } else {
+                        PysType::Set(Box::new(PysType::Any))
+                    }
+                } else {
+                    let elem_tys: Vec<PysType> = s
+                        .elts
+                        .iter()
+                        .map(|e| match e {
+                            Expr::Starred(st) => {
+                                let it = self.infer_expr(&st.value, None);
+                                self.iter_elem_type(&it)
+                            }
+                            other => self.infer_expr(other, None),
+                        })
+                        .collect();
+                    PysType::Set(Box::new(PysType::union(elem_tys)))
+                }
             }
             Expr::Tuple(t) => {
                 let has_star = t.elts.iter().any(|e| matches!(e, Expr::Starred(_)));
+                let exp_tuple: Option<&[PysType]> = expected.and_then(|ex| match ex {
+                    PysType::Tuple(ts) if ts.len() == t.elts.len() => Some(ts.as_slice()),
+                    PysType::Union(items) => items.iter().find_map(|it| match it {
+                        PysType::Tuple(ts) if ts.len() == t.elts.len() => Some(ts.as_slice()),
+                        _ => None,
+                    }),
+                    _ => None,
+                });
                 let ts: Vec<PysType> = t
                     .elts
                     .iter()
-                    .map(|e| match e {
+                    .enumerate()
+                    .map(|(idx, e)| match e {
                         Expr::Starred(st) => {
                             let it = self.infer_expr(&st.value, None);
                             self.iter_elem_type(&it)
                         }
-                        other => self.infer_expr(other, None),
+                        other => self.infer_expr(other, exp_tuple.and_then(|s| s.get(idx))),
                     })
                     .collect();
                 if has_star {
@@ -2628,6 +2922,12 @@ impl<'a> TypeChecker<'a> {
                 if let Some(PysType::Object(exp_shape)) = expected {
                     self.validate_dict_literal_against_shape(d, exp_shape);
                     return PysType::Object(exp_shape.clone());
+                }
+                if d.items.is_empty() {
+                    if let Some(PysType::Dict(ek, ev)) = expected {
+                        return PysType::Dict(ek.clone(), ev.clone());
+                    }
+                    return PysType::Dict(Box::new(PysType::Any), Box::new(PysType::Any));
                 }
                 let mut fields = Vec::new();
                 let mut all_str_keys = !d.items.is_empty();
@@ -2696,7 +2996,46 @@ impl<'a> TypeChecker<'a> {
                 }
             }
             Expr::BoolOp(b) => {
-                let ts: Vec<PysType> = b.values.iter().map(|v| self.infer_expr(v, None)).collect();
+                self.env.push_scope();
+                let mut ts = Vec::with_capacity(b.values.len());
+                let last_idx = b.values.len().saturating_sub(1);
+                for (idx, v) in b.values.iter().enumerate() {
+                    let vt = self.infer_expr(v, None);
+                    let facts = extract_narrowing(v, &self.env);
+                    match b.op {
+                        ast::BoolOp::And => {
+                            ts.push(vt);
+                            for (var, nty) in facts.when_true {
+                                self.env.define(
+                                    var,
+                                    VarBinding {
+                                        ty: nty,
+                                        is_explicit_annotation: false,
+                                        is_final: false,
+                                    },
+                                );
+                            }
+                        }
+                        ast::BoolOp::Or => {
+                            if idx < last_idx {
+                                ts.push(vt.strip_none());
+                            } else {
+                                ts.push(vt);
+                            }
+                            for (var, nty) in facts.when_false {
+                                self.env.define(
+                                    var,
+                                    VarBinding {
+                                        ty: nty,
+                                        is_explicit_annotation: false,
+                                        is_final: false,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+                self.env.pop_scope();
                 if ts.iter().all(|t| matches!(t, PysType::Bool)) {
                     PysType::Bool
                 } else {
@@ -2711,8 +3050,33 @@ impl<'a> TypeChecker<'a> {
             }
             Expr::If(i) => {
                 self.infer_expr(&i.test, None);
+                let facts = extract_narrowing(&i.test, &self.env);
+                self.env.push_scope();
+                for (var, nty) in facts.when_true {
+                    self.env.define(
+                        var,
+                        VarBinding {
+                            ty: nty,
+                            is_explicit_annotation: false,
+                            is_final: false,
+                        },
+                    );
+                }
                 let bt = self.infer_expr(&i.body, expected);
+                self.env.pop_scope();
+                self.env.push_scope();
+                for (var, nty) in facts.when_false {
+                    self.env.define(
+                        var,
+                        VarBinding {
+                            ty: nty,
+                            is_explicit_annotation: false,
+                            is_final: false,
+                        },
+                    );
+                }
                 let et = self.infer_expr(&i.orelse, expected);
+                self.env.pop_scope();
                 PysType::union(vec![bt, et])
             }
             Expr::Subscript(s) => {
@@ -2723,6 +3087,7 @@ impl<'a> TypeChecker<'a> {
                         return PysType::Callable {
                             params: vec![PysType::Str],
                             ret: Box::new(target),
+                            min_params: None,
                         };
                     }
                     if n.id.as_str() == "schema_of" {
@@ -2733,6 +3098,7 @@ impl<'a> TypeChecker<'a> {
                                 Box::new(PysType::Str),
                                 Box::new(PysType::Any),
                             )),
+                            min_params: None,
                         };
                     }
                 }
@@ -2823,8 +3189,7 @@ impl<'a> TypeChecker<'a> {
                                 PysType::Any
                             }
                         } else {
-                            if self.strict_mode && !matches!(slice_ty, PysType::Str | PysType::Any)
-                            {
+                            if self.strict_mode && !slice_ty.is_assignable_to(&PysType::Str) {
                                 let pos = self
                                     .sm
                                     .byte_to_pos(self.source, usize::from(s.slice.range().start()));
@@ -2881,6 +3246,10 @@ impl<'a> TypeChecker<'a> {
                             "CaseInsensitiveDict",
                             "Row",
                             "NamedTuple",
+                            "Generic",
+                            "List",
+                            "Dict",
+                            "Tuple",
                         ];
                         if let Some(sig) = self.env.lookup_class_method(&cname, "__getitem__") {
                             sig.return_type.clone()
@@ -2924,6 +3293,37 @@ impl<'a> TypeChecker<'a> {
                             PysType::Any
                         }
                     }
+                    PysType::Union(items)
+                        if items.iter().all(|it| {
+                            matches!(
+                                it,
+                                PysType::List(_)
+                                    | PysType::Tuple(_)
+                                    | PysType::VarTuple(_)
+                                    | PysType::Dict(_, _)
+                                    | PysType::Str
+                                    | PysType::Bytes
+                                    | PysType::I64Array
+                                    | PysType::F64Array
+                                    | PysType::Any
+                                    | PysType::Unknown
+                            )
+                        }) =>
+                    {
+                        let elems: Vec<PysType> = items
+                            .iter()
+                            .map(|it| match it {
+                                PysType::List(t) | PysType::VarTuple(t) => (**t).clone(),
+                                PysType::Tuple(ts) => PysType::union(ts.clone()),
+                                PysType::Dict(_, v) => (**v).clone(),
+                                PysType::Str => PysType::Str,
+                                PysType::Bytes | PysType::I64Array => PysType::Int,
+                                PysType::F64Array => PysType::Float,
+                                _ => PysType::Any,
+                            })
+                            .collect();
+                        PysType::union(elems)
+                    }
                     PysType::Any | PysType::Unknown => PysType::Any,
                     other => {
                         if self.strict_mode {
@@ -2946,6 +3346,37 @@ impl<'a> TypeChecker<'a> {
                 let inner_ty = self.infer_expr(&aw.value, None);
                 match inner_ty {
                     PysType::Awaitable(t) => *t,
+                    PysType::Union(items)
+                        if items.iter().all(|it| {
+                            matches!(
+                                it,
+                                PysType::List(_)
+                                    | PysType::Tuple(_)
+                                    | PysType::VarTuple(_)
+                                    | PysType::Dict(_, _)
+                                    | PysType::Str
+                                    | PysType::Bytes
+                                    | PysType::I64Array
+                                    | PysType::F64Array
+                                    | PysType::Any
+                                    | PysType::Unknown
+                            )
+                        }) =>
+                    {
+                        let elems: Vec<PysType> = items
+                            .iter()
+                            .map(|it| match it {
+                                PysType::List(t) | PysType::VarTuple(t) => (**t).clone(),
+                                PysType::Tuple(ts) => PysType::union(ts.clone()),
+                                PysType::Dict(_, v) => (**v).clone(),
+                                PysType::Str => PysType::Str,
+                                PysType::Bytes | PysType::I64Array => PysType::Int,
+                                PysType::F64Array => PysType::Float,
+                                _ => PysType::Any,
+                            })
+                            .collect();
+                        PysType::union(elems)
+                    }
                     PysType::Any | PysType::Unknown => PysType::Any,
                     other => {
                         if self.strict_mode {
@@ -2969,6 +3400,14 @@ impl<'a> TypeChecker<'a> {
             }
             Expr::Call(c) => self.check_call(c),
             Expr::Attribute(a) => {
+                if let Expr::Name(vn) = a.value.as_ref() {
+                    if vn.id.as_str() == "self" {
+                        let key = format!("self.{}", a.attr.as_str());
+                        if let Some(nb) = self.env.lookup(&key) {
+                            return nb.ty.clone();
+                        }
+                    }
+                }
                 let base_ty = self.infer_expr(&a.value, None);
                 match base_ty {
                     PysType::Class(cname) => {
@@ -3090,6 +3529,7 @@ impl<'a> TypeChecker<'a> {
                 PysType::Callable {
                     params: vec![],
                     ret: Box::new(rt),
+                    min_params: None,
                 }
             }
             _ => PysType::Any,
@@ -3452,9 +3892,15 @@ impl<'a> TypeChecker<'a> {
                             .iter()
                             .find(|p| p.name == k.as_str())
                             .map(|p| &p.ty)
-                            .or(sig.kwarg_ty.as_ref())
+                            .or_else(|| match sig.kwarg_ty.as_ref() {
+                                Some(PysType::Object(shape)) => {
+                                    shape.get_field(k.as_str()).map(|f| &f.ty)
+                                }
+                                other => other,
+                            })
                     });
-                    let at = self.infer_expr(&kw.value, raw_exp);
+                    let resolved_kw_exp = raw_exp.map(|e| self.resolve_imported_type(e));
+                    let at = self.infer_expr(&kw.value, resolved_kw_exp.as_ref());
                     if has_generics {
                         if let Some(exp_ty) = raw_exp {
                             PysType::unify_type_vars(exp_ty, &at, &mut tv_bindings);
@@ -3812,9 +4258,15 @@ impl<'a> TypeChecker<'a> {
                             .iter()
                             .find(|p| p.name == k.as_str())
                             .map(|p| &p.ty)
-                            .or(sig.kwarg_ty.as_ref())
+                            .or_else(|| match sig.kwarg_ty.as_ref() {
+                                Some(PysType::Object(shape)) => {
+                                    shape.get_field(k.as_str()).map(|f| &f.ty)
+                                }
+                                other => other,
+                            })
                     });
-                    let at = self.infer_expr(&kw.value, exp);
+                    let resolved_m_kw_exp = exp.map(|e| self.resolve_imported_type(e));
+                    let at = self.infer_expr(&kw.value, resolved_m_kw_exp.as_ref());
                     if self.strict_mode {
                         if let Some(exp_ty) = exp {
                             self.validate_assignment_value(
@@ -3838,17 +4290,23 @@ impl<'a> TypeChecker<'a> {
 
         // General callable expression (including strict `Callable[[A, B], R]` checking)
         let callee_ty = self.infer_expr(&c.func, None);
-        if let PysType::Callable { params, ret } = callee_ty {
+        if let PysType::Callable {
+            params,
+            ret,
+            min_params,
+        } = callee_ty
+        {
             let has_pos_unpack = c
                 .arguments
                 .args
                 .iter()
                 .any(|a| matches!(a, Expr::Starred(_)));
-            if self.strict_mode
-                && !params.is_empty()
-                && !has_pos_unpack
-                && c.arguments.args.len() != params.len()
-            {
+            let got = c.arguments.args.len();
+            let bad_arity = match min_params {
+                Some(min_p) => got < min_p || got > params.len(),
+                None => got != params.len(),
+            };
+            if self.strict_mode && !params.is_empty() && !has_pos_unpack && bad_arity {
                 self.diags.push(Diagnostic::error(
                     call_pos.line,
                     call_pos.column,
@@ -4220,7 +4678,8 @@ impl<'a> TypeChecker<'a> {
             Expr::Subscript(s) => {
                 if let Expr::Name(base) = s.value.as_ref() {
                     match base.id.as_str() {
-                        "list" | "List" | "Sequence" | "MutableSequence" => {
+                        "list" | "List" | "Sequence" | "MutableSequence" | "Deque" | "deque"
+                        | "Collection" | "Reversible" => {
                             PysType::List(Box::new(self.resolve_type_expr(&s.slice)))
                         }
                         "set" | "Set" | "frozenset" | "FrozenSet" | "AbstractSet"
@@ -4348,12 +4807,14 @@ impl<'a> TypeChecker<'a> {
                                     return PysType::Callable {
                                         params,
                                         ret: Box::new(ret),
+                                        min_params: None,
                                     };
                                 }
                             }
                             PysType::Callable {
                                 params: vec![],
                                 ret: Box::new(PysType::Any),
+                                min_params: None,
                             }
                         }
                         other => PysType::Class(other.to_string()),
@@ -4508,32 +4969,42 @@ fn is_stub_body(stmts: &[Stmt]) -> bool {
     })
 }
 
-fn stmts_always_return(stmts: &[Stmt], exhaustive_matches: &HashSet<u32>) -> bool {
+fn stmts_always_return(
+    stmts: &[Stmt],
+    exhaustive_matches: &HashSet<u32>,
+    noreturn_stmts: &HashSet<u32>,
+) -> bool {
     for stmt in stmts {
         match stmt {
             Stmt::Return(_) | Stmt::Raise(_) => return true,
+            Stmt::Expr(_) if noreturn_stmts.contains(&u32::from(stmt.range().start())) => {
+                return true
+            }
+            Stmt::With(w) if stmts_always_return(&w.body, exhaustive_matches, noreturn_stmts) => {
+                return true
+            }
             Stmt::If(if_s) => {
                 let has_else = if_s.elif_else_clauses.iter().any(|c| c.test.is_none());
                 if has_else
-                    && stmts_always_return(&if_s.body, exhaustive_matches)
+                    && stmts_always_return(&if_s.body, exhaustive_matches, noreturn_stmts)
                     && if_s
                         .elif_else_clauses
                         .iter()
-                        .all(|c| stmts_always_return(&c.body, exhaustive_matches))
+                        .all(|c| stmts_always_return(&c.body, exhaustive_matches, noreturn_stmts))
                 {
                     return true;
                 }
             }
             Stmt::Try(t) => {
-                if stmts_always_return(&t.finalbody, exhaustive_matches) {
+                if stmts_always_return(&t.finalbody, exhaustive_matches, noreturn_stmts) {
                     return true;
                 }
                 let handlers_ret = t.handlers.iter().all(|h| {
                     let ast::ExceptHandler::ExceptHandler(eh) = h;
-                    stmts_always_return(&eh.body, exhaustive_matches)
+                    stmts_always_return(&eh.body, exhaustive_matches, noreturn_stmts)
                 });
-                if (stmts_always_return(&t.body, exhaustive_matches)
-                    || stmts_always_return(&t.orelse, exhaustive_matches))
+                if (stmts_always_return(&t.body, exhaustive_matches, noreturn_stmts)
+                    || stmts_always_return(&t.orelse, exhaustive_matches, noreturn_stmts))
                     && handlers_ret
                 {
                     return true;
@@ -4548,7 +5019,7 @@ fn stmts_always_return(stmts: &[Stmt], exhaustive_matches: &HashSet<u32>) -> boo
                 if is_exh
                     && m.cases
                         .iter()
-                        .all(|c| stmts_always_return(&c.body, exhaustive_matches))
+                        .all(|c| stmts_always_return(&c.body, exhaustive_matches, noreturn_stmts))
                 {
                     return true;
                 }

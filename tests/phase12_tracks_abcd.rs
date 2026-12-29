@@ -190,6 +190,120 @@ def pass_ctor() -> Animal:
 }
 
 #[test]
+fn track_b_round3_sound_protocols_unions_unpack_and_narrowing() {
+    let src = r#"import re
+from collections import deque
+from typing import Callable, Final, Literal, NoReturn, Protocol, TypedDict, Unpack
+
+class Renderable(Protocol):
+    def render(self) -> str: ...
+
+class Widget:
+    def render(self) -> str:
+        return "ok"
+
+class Opts(TypedDict):
+    label: str
+    count: int
+
+def fail_hard(msg: str) -> NoReturn:
+    raise RuntimeError(msg)
+
+def with_opts(**kwargs: Unpack[Opts]) -> str:
+    return kwargs["label"]
+
+def call_opts() -> str:
+    return with_opts(label="go", count=3)
+
+def union_proto(flag: bool) -> Renderable | str:
+    if flag:
+        return Widget()
+    return "plain"
+
+ITEMS: Final = [1, 2, 3]
+
+def use_exceptions() -> Exception:
+    try:
+        raise KeyError("missing")
+    except Exception as e:
+        return e
+
+def match_group(pat: re.Pattern[str], text: str) -> str:
+    m = pat.search(text)
+    if m:
+        return m.group(1)
+    return ""
+
+def opt_or_default(x: str | None) -> str:
+    return x or "fallback"
+
+def opt_ternary(x: int | None) -> int:
+    return x + 1 if x is not None else 0
+
+def opt_elif(x: int | None, flag: bool) -> int:
+    if x is None:
+        return 0
+    elif flag:
+        return x + 1
+    else:
+        return x
+
+def coerce_int(x: int | str) -> int:
+    if not isinstance(x, int):
+        x = int(x)
+    return x + 1
+
+def with_noreturn(flag: bool) -> int:
+    if flag:
+        fail_hard("boom")
+    return 42
+
+def make_empty() -> dict[str, int]:
+    return {}
+
+def use_deque(xs: deque[int]) -> int:
+    return xs[0]
+
+def use_union_sub(u: list[int] | tuple[int, int]) -> int:
+    return u[0]
+
+def with_default(x: int, y: int = 10) -> int:
+    return x + y
+
+def call_alias() -> int:
+    fn = with_default
+    return fn(1) + fn(1, 2)
+
+class Holder:
+    val: int | None
+    def __init__(self, v: int | None) -> None:
+        self.val = v
+    def get_val(self) -> int:
+        if self.val is not None:
+            return self.val + 1
+        self.val = 9
+        return self.val
+
+def deferred_nested_in_with() -> str:
+    def inner() -> str:
+        return late_name
+    late_name = "done"
+    return inner()
+"#;
+    let dir = temp_dir("track_b_r3");
+    let file = dir.join("round3.py");
+    std::fs::write(&file, src).unwrap();
+    let res = compile_source(&file, src, true);
+    let errs: Vec<_> = res
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == sabik::diagnostics::Severity::Error)
+        .collect();
+    assert!(errs.is_empty(), "expected 0 strict errors, got: {errs:#?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn track_c_cpp20_bytes_list_comp_append_parity_and_traps() {
     let src = r#"@pure
 def bytes_xor(data: bytes, key: int) -> bytes:

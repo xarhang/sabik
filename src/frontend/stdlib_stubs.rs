@@ -381,12 +381,18 @@ pub fn builtin_stdlib_stub(module_name: &str) -> Option<ModuleExportStub> {
         }
         "re" => {
             let mut m_methods = BTreeMap::new();
-            insert_method(
-                &mut m_methods,
-                "group",
-                vec![p("self", PysType::Class("Match".to_string()), false)],
-                PysType::Str,
-                MethodKind::Instance,
+            m_methods.insert(
+                "group".to_string(),
+                FunctionSig {
+                    name: "group".to_string(),
+                    params: vec![p("self", PysType::Class("Match".to_string()), false)],
+                    return_type: PysType::Str,
+                    is_variadic: true,
+                    has_kwargs: false,
+                    vararg_ty: Some(PysType::Any),
+                    kwarg_ty: None,
+                    method_kind: MethodKind::Instance,
+                },
             );
             insert_method(
                 &mut m_methods,

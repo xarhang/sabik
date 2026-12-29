@@ -76,18 +76,44 @@ pub fn extract_narrowing(expr: &Expr, env: &TypeEnv) -> NarrowingFacts {
                     _ => None,
                 }
             }
-            let var_name = match (&c.operands[0], &c.operands[1]) {
-                (lhs, Expr::NoneLiteral(_)) => unwrap_name(lhs),
-                (Expr::NoneLiteral(_), rhs) => unwrap_name(rhs),
+            let attr_key = |e: &Expr| -> Option<String> {
+                match e {
+                    Expr::Name(n) => Some(n.id.to_string()),
+                    Expr::Named(nm) => match nm.target.as_ref() {
+                        Expr::Name(n) => Some(n.id.to_string()),
+                        _ => None,
+                    },
+                    Expr::Attribute(a) => match a.value.as_ref() {
+                        Expr::Name(vn) if vn.id.as_str() == "self" => {
+                            Some(format!("self.{}", a.attr.as_str()))
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            };
+            let _ = unwrap_name;
+            let var_name_owned = match (&c.operands[0], &c.operands[1]) {
+                (lhs, Expr::NoneLiteral(_)) => attr_key(lhs),
+                (Expr::NoneLiteral(_), rhs) => attr_key(rhs),
                 _ => None,
             };
-            let Some(vname) = var_name else {
+            let Some(vname) = var_name_owned.as_deref() else {
                 return NarrowingFacts::default();
             };
-            let Some(binding) = env.lookup(vname) else {
+            let binding_ty = env.lookup(vname).map(|b| b.ty.clone()).or_else(|| {
+                let attr = vname.strip_prefix("self.")?;
+                let self_ty = env.lookup("self")?.ty.clone();
+                if let PysType::Class(cname) = self_ty {
+                    env.lookup_class_attr(&cname, attr).cloned()
+                } else {
+                    None
+                }
+            });
+            let Some(bty) = binding_ty else {
                 return NarrowingFacts::default();
             };
-            let stripped = binding.ty.strip_none();
+            let stripped = bty.strip_none();
             match c.ops[0] {
                 CmpOp::IsNot => NarrowingFacts {
                     when_true: vec![(vname.to_string(), stripped)],
@@ -180,6 +206,54 @@ pub fn extract_narrowing(expr: &Expr, env: &TypeEnv) -> NarrowingFacts {
                 when_true: vec![(vname.to_string(), target_ty)],
                 when_false: vec![(vname.to_string(), rem)],
             }
+        }
+        Expr::Attribute(a) => {
+            if let Expr::Name(vn) = a.value.as_ref() {
+                if vn.id.as_str() == "self" {
+                    let key = format!("self.{}", a.attr.as_str());
+                    let bty = env.lookup(&key).map(|b| b.ty.clone()).or_else(|| {
+                        let self_ty = env.lookup("self")?.ty.clone();
+                        if let PysType::Class(cname) = self_ty {
+                            env.lookup_class_attr(&cname, a.attr.as_str()).cloned()
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(ty) = bty {
+                        if ty.is_optional() {
+                            return NarrowingFacts {
+                                when_true: vec![(key, ty.strip_none())],
+                                when_false: vec![],
+                            };
+                        }
+                    }
+                }
+            }
+            NarrowingFacts::default()
+        }
+        Expr::Name(n) => {
+            if let Some(binding) = env.lookup(n.id.as_str()) {
+                if binding.ty.is_optional() {
+                    return NarrowingFacts {
+                        when_true: vec![(n.id.to_string(), binding.ty.strip_none())],
+                        when_false: vec![],
+                    };
+                }
+            }
+            NarrowingFacts::default()
+        }
+        Expr::Named(nm) => {
+            if let Expr::Name(n) = nm.target.as_ref() {
+                if let Some(binding) = env.lookup(n.id.as_str()) {
+                    if binding.ty.is_optional() {
+                        return NarrowingFacts {
+                            when_true: vec![(n.id.to_string(), binding.ty.strip_none())],
+                            when_false: vec![],
+                        };
+                    }
+                }
+            }
+            NarrowingFacts::default()
         }
         _ => NarrowingFacts::default(),
     }

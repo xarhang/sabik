@@ -121,6 +121,8 @@ pub enum PysType {
     Callable {
         params: Vec<PysType>,
         ret: Box<PysType>,
+        #[serde(default)]
+        min_params: Option<usize>,
     },
     Awaitable(Box<PysType>),
     AsyncIterable(Box<PysType>),
@@ -227,9 +229,14 @@ impl PysType {
             PysType::AsyncIterable(a) => PysType::AsyncIterable(Box::new(a.substitute(bindings))),
             PysType::TypeGuard(a) => PysType::TypeGuard(Box::new(a.substitute(bindings))),
             PysType::TypeIs(a) => PysType::TypeIs(Box::new(a.substitute(bindings))),
-            PysType::Callable { params, ret } => PysType::Callable {
+            PysType::Callable {
+                params,
+                ret,
+                min_params,
+            } => PysType::Callable {
                 params: params.iter().map(|p| p.substitute(bindings)).collect(),
                 ret: Box::new(ret.substitute(bindings)),
+                min_params: *min_params,
             },
             other => other.clone(),
         }
@@ -295,7 +302,7 @@ impl PysType {
             | PysType::TypeIs(t) => t.contains_type_var(),
             PysType::Dict(k, v) => k.contains_type_var() || v.contains_type_var(),
             PysType::Tuple(ts) | PysType::Union(ts) => ts.iter().any(|t| t.contains_type_var()),
-            PysType::Callable { params, ret } => {
+            PysType::Callable { params, ret, .. } => {
                 params.iter().any(|p| p.contains_type_var()) || ret.contains_type_var()
             }
             _ => false,
@@ -407,6 +414,7 @@ impl PysType {
             (PysType::NewType(a, _), PysType::NewType(b, _)) => a == b,
             (PysType::NewType(_, base), other) => base.is_assignable_to(other),
             (PysType::Class(a), PysType::Class(b)) => a == b || b == "object" || b == "type",
+            (PysType::Protocol(_), PysType::Class(b)) if b == "type" => true,
             _ => false,
         }
     }
@@ -441,7 +449,7 @@ impl PysType {
                     ts.iter().map(|t| t.canonical_python_annotation()).collect();
                 inner.join(" | ")
             }
-            PysType::Callable { params, ret } => {
+            PysType::Callable { params, ret, .. } => {
                 let ps: Vec<String> = params
                     .iter()
                     .map(|p| p.canonical_python_annotation())
@@ -628,6 +636,10 @@ impl TypeEnv {
             "SystemExit",
             "KeyboardInterrupt",
             "GeneratorExit",
+            "SystemError",
+            "__import__",
+            "Deque",
+            "deque",
             "Warning",
             "UserWarning",
             "DeprecationWarning",
@@ -730,13 +742,65 @@ impl TypeEnv {
             );
         }
 
+        let mut class_parents: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (child, parent) in [
+            ("Exception", "BaseException"),
+            ("SystemExit", "BaseException"),
+            ("KeyboardInterrupt", "BaseException"),
+            ("GeneratorExit", "BaseException"),
+            ("BaseExceptionGroup", "BaseException"),
+            ("ValueError", "Exception"),
+            ("TypeError", "Exception"),
+            ("RuntimeError", "Exception"),
+            ("AttributeError", "Exception"),
+            ("AssertionError", "Exception"),
+            ("StopIteration", "Exception"),
+            ("StopAsyncIteration", "Exception"),
+            ("NameError", "Exception"),
+            ("SyntaxError", "Exception"),
+            ("MemoryError", "Exception"),
+            ("SystemError", "Exception"),
+            ("LookupError", "Exception"),
+            ("ArithmeticError", "Exception"),
+            ("OSError", "Exception"),
+            ("IOError", "OSError"),
+            ("ImportError", "Exception"),
+            ("ExceptionGroup", "Exception"),
+            ("Warning", "Exception"),
+            ("KeyError", "LookupError"),
+            ("IndexError", "LookupError"),
+            ("ZeroDivisionError", "ArithmeticError"),
+            ("OverflowError", "ArithmeticError"),
+            ("FileNotFoundError", "OSError"),
+            ("PermissionError", "OSError"),
+            ("ModuleNotFoundError", "ImportError"),
+            ("NotImplementedError", "RuntimeError"),
+            ("UnboundLocalError", "NameError"),
+            ("UnicodeError", "ValueError"),
+            ("UnicodeDecodeError", "UnicodeError"),
+            ("UnicodeEncodeError", "UnicodeError"),
+            ("UserWarning", "Warning"),
+            ("DeprecationWarning", "Warning"),
+            ("PendingDeprecationWarning", "Warning"),
+            ("SyntaxWarning", "Warning"),
+            ("RuntimeWarning", "Warning"),
+            ("FutureWarning", "Warning"),
+            ("ImportWarning", "Warning"),
+            ("UnicodeWarning", "Warning"),
+            ("BytesWarning", "Warning"),
+            ("EncodingWarning", "Warning"),
+            ("ResourceWarning", "Warning"),
+        ] {
+            class_parents.insert(child.to_string(), vec![parent.to_string()]);
+        }
+
         Self {
             scopes: vec![root],
             interfaces: BTreeMap::new(),
             functions: BTreeMap::new(),
             classes: BTreeMap::new(),
             class_methods: BTreeMap::new(),
-            class_parents: BTreeMap::new(),
+            class_parents,
             protocols: BTreeMap::new(),
             dataclasses: BTreeMap::new(),
             type_aliases: BTreeMap::new(),
@@ -748,44 +812,102 @@ impl TypeEnv {
 
     /// Check assignability taking `StrEnum` / `IntEnum`, class inheritance, and nested containers into account.
     pub fn is_assignable(&self, actual: &PysType, expected: &PysType) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        self.is_assignable_inner(actual, expected, &mut seen, 0)
+    }
+
+    fn is_assignable_inner(
+        &self,
+        actual: &PysType,
+        expected: &PysType,
+        seen: &mut std::collections::HashSet<String>,
+        depth: usize,
+    ) -> bool {
+        if depth > 6 {
+            return true;
+        }
         if actual.is_assignable_to(expected) {
             return true;
         }
-        if let PysType::Class(enum_name) = actual {
-            if let Some(val_ty) = self.enums.get(enum_name) {
-                return self.is_assignable(val_ty, expected);
+        if let PysType::Class(name) = expected {
+            if let Some(proto) = self.protocols.get(name) {
+                if self.is_assignable_inner(
+                    actual,
+                    &PysType::Protocol(proto.clone()),
+                    seen,
+                    depth + 1,
+                ) {
+                    return true;
+                }
+            }
+            if let Some(al) = self.type_aliases.get(name) {
+                if seen.insert(format!("e:{name}")) {
+                    let ok = self.is_assignable_inner(actual, al, seen, depth + 1);
+                    seen.remove(&format!("e:{name}"));
+                    if ok {
+                        return true;
+                    }
+                }
             }
         }
-        if let PysType::Union(items) = expected {
-            return items.iter().any(|e| self.is_assignable(actual, e));
+        if let PysType::Class(name) = actual {
+            if let Some(al) = self.type_aliases.get(name) {
+                if seen.insert(format!("a:{name}")) {
+                    let ok = self.is_assignable_inner(al, expected, seen, depth + 1);
+                    seen.remove(&format!("a:{name}"));
+                    if ok {
+                        return true;
+                    }
+                }
+            }
+            if let Some(val_ty) = self.enums.get(name) {
+                return self.is_assignable_inner(val_ty, expected, seen, depth + 1);
+            }
         }
         if let PysType::Union(src_items) = actual {
-            return src_items.iter().all(|s| self.is_assignable(s, expected));
+            return src_items
+                .iter()
+                .all(|s| self.is_assignable_inner(s, expected, seen, depth + 1));
+        }
+        if let PysType::Union(items) = expected {
+            return items
+                .iter()
+                .any(|e| self.is_assignable_inner(actual, e, seen, depth + 1));
         }
         match (actual, expected) {
+            (PysType::Class(cname), PysType::Protocol(proto)) => {
+                self.missing_protocol_member(cname, proto).is_none()
+            }
             (PysType::Class(a), PysType::Class(b)) => self.is_subclass(a, b),
             (PysType::Class(a), PysType::Dict(_, _))
                 if matches!(a.as_str(), "defaultdict" | "OrderedDict" | "Counter") =>
             {
                 true
             }
-            (PysType::List(a), PysType::List(b)) => self.is_assignable(a, b),
-            (PysType::Set(a), PysType::Set(b)) => self.is_assignable(a, b),
+            (PysType::List(a), PysType::List(b)) => self.is_assignable_inner(a, b, seen, depth + 1),
+            (PysType::Set(a), PysType::Set(b)) => self.is_assignable_inner(a, b, seen, depth + 1),
             (PysType::Dict(k1, v1), PysType::Dict(k2, v2)) => {
-                self.is_assignable(k1, k2) && self.is_assignable(v1, v2)
+                self.is_assignable_inner(k1, k2, seen, depth + 1)
+                    && self.is_assignable_inner(v1, v2, seen, depth + 1)
             }
             (PysType::Tuple(a), PysType::Tuple(b)) => {
                 a.len() == b.len()
                     && a.iter()
                         .zip(b.iter())
-                        .all(|(x, y)| self.is_assignable(x, y))
+                        .all(|(x, y)| self.is_assignable_inner(x, y, seen, depth + 1))
             }
-            (PysType::VarTuple(a), PysType::VarTuple(b)) => self.is_assignable(a, b),
-            (PysType::Tuple(elems), PysType::VarTuple(t)) => {
-                elems.iter().all(|e| self.is_assignable(e, t))
+            (PysType::VarTuple(a), PysType::VarTuple(b)) => {
+                self.is_assignable_inner(a, b, seen, depth + 1)
             }
-            (PysType::Awaitable(a), PysType::Awaitable(b)) => self.is_assignable(a, b),
-            (PysType::AsyncIterable(a), PysType::AsyncIterable(b)) => self.is_assignable(a, b),
+            (PysType::Tuple(elems), PysType::VarTuple(t)) => elems
+                .iter()
+                .all(|e| self.is_assignable_inner(e, t, seen, depth + 1)),
+            (PysType::Awaitable(a), PysType::Awaitable(b)) => {
+                self.is_assignable_inner(a, b, seen, depth + 1)
+            }
+            (PysType::AsyncIterable(a), PysType::AsyncIterable(b)) => {
+                self.is_assignable_inner(a, b, seen, depth + 1)
+            }
             _ => false,
         }
     }
@@ -889,7 +1011,7 @@ impl TypeEnv {
     ) -> Option<String> {
         for (attr, exp_ty) in &proto.attrs {
             match self.lookup_class_attr(class_name, attr) {
-                Some(actual) if actual.is_assignable_to(exp_ty) => {}
+                Some(actual) if self.is_assignable(actual, exp_ty) => {}
                 Some(actual) => {
                     return Some(format!(
                         "attribute '{attr}' has type '{actual}', expected '{exp_ty}'"
@@ -914,7 +1036,7 @@ impl TypeEnv {
                             exp_p.len()
                         ));
                     }
-                    if !actual.return_type.is_assignable_to(&msig.return_type) {
+                    if !self.is_assignable(&actual.return_type, &msig.return_type) {
                         return Some(format!(
                             "method '{mname}' returns '{}', expected '{}'",
                             actual.return_type, msig.return_type
