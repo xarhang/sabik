@@ -101,7 +101,7 @@ sabik docs [--llm | --llm-full]
 Project workflow utilities.
 
 ```bash
-sabik lsp                         # 11-capability incremental stdio Language Server
+sabik lsp                         # 12-capability incremental stdio Language Server
 sabik fmt <file> [--check]        # Scanner-aware idempotent 4-space formatter
 sabik add <pkg1> [pkg2...]        # Install into .venv via uv/pip (rejects flags, uses `--`)
 sabik init [dir] [--force]        # Scaffold sabik.toml, .vscode/settings.json, .mcp.json, AGENTS.md

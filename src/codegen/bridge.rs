@@ -32,6 +32,9 @@ fn ctypes_for_param(ty: &NativeType) -> String {
         NativeType::SliceU8 => "_PysSliceU8".to_string(),
         NativeType::SliceI64 | NativeType::ListI64 => "_PysSliceI64".to_string(),
         NativeType::SliceF64 | NativeType::ListF64 => "_PysSliceF64".to_string(),
+        NativeType::VecI64 => "_PysOwnedI64".to_string(),
+        NativeType::VecF64 => "_PysOwnedF64".to_string(),
+        NativeType::VecU8 => "_PysOwnedU8".to_string(),
         NativeType::Tuple(elems) => format!("_PysTuple_{}", tuple_c_tag(elems)),
         NativeType::Struct(sh) | NativeType::StructVal(sh) => {
             format!("_pys_ct.POINTER(_PysStruct_{})", py_safe_ident(&sh.name))
@@ -42,6 +45,9 @@ fn ctypes_for_param(ty: &NativeType) -> String {
 
 fn ctypes_for_return(ty: &NativeType) -> String {
     match ty {
+        NativeType::VecI64 => "_PysOwnedI64".to_string(),
+        NativeType::VecF64 => "_PysOwnedF64".to_string(),
+        NativeType::VecU8 => "_PysOwnedU8".to_string(),
         NativeType::Struct(sh) | NativeType::StructVal(sh) => {
             format!("_PysStruct_{}", py_safe_ident(&sh.name))
         }
@@ -83,6 +89,12 @@ class _PysSliceU8(_pys_ct.Structure):
 class _PysSliceI64(_pys_ct.Structure):
     _fields_ = [("data", _pys_ct.c_void_p), ("len", _pys_ct.c_size_t)]
 class _PysSliceF64(_pys_ct.Structure):
+    _fields_ = [("data", _pys_ct.c_void_p), ("len", _pys_ct.c_size_t)]
+class _PysOwnedI64(_pys_ct.Structure):
+    _fields_ = [("data", _pys_ct.c_void_p), ("len", _pys_ct.c_size_t)]
+class _PysOwnedF64(_pys_ct.Structure):
+    _fields_ = [("data", _pys_ct.c_void_p), ("len", _pys_ct.c_size_t)]
+class _PysOwnedU8(_pys_ct.Structure):
     _fields_ = [("data", _pys_ct.c_void_p), ("len", _pys_ct.c_size_t)]
 _pys_as_utf8 = _pys_ct.pythonapi.PyUnicode_AsUTF8AndSize
 _pys_as_utf8.argtypes = [_pys_ct.py_object, _pys_ct.POINTER(_pys_ct.c_ssize_t)]
@@ -251,28 +263,46 @@ def _pys_list_to_slice(obj, slice_cls, expected_kind):
                 | NativeType::F64
                 | NativeType::Bool
                 | NativeType::Void
+                | NativeType::VecI64
+                | NativeType::VecF64
+                | NativeType::VecU8
                 | NativeType::Tuple(_)
                 | NativeType::Struct(_)
                 | NativeType::StructVal(_)
         );
+        let owned_free_sym = match &spec.ret {
+            NativeType::VecI64 => Some("pys_free_i64"),
+            NativeType::VecF64 => Some("pys_free_f64"),
+            NativeType::VecU8 => Some("pys_free_u8"),
+            _ => None,
+        };
+        let free_setup = if let Some(free_sym) = owned_free_sym {
+            format!(
+                "    _free_fn = getattr(_lib, {free_sym:?})\n    _free_fn.argtypes = [_pys_ct.c_void_p]\n    _free_fn.restype = None\n"
+            )
+        } else {
+            String::new()
+        };
         if supports_fastcall {
             out.push_str(&format!(
-                "def _pys_wrap_{py}(_fb):\n    try:\n        import importlib.util as _iu\n        _sp = _iu.spec_from_file_location(\"pys_ext_{sym}\", {so:?})\n        if _sp is not None and _sp.loader is not None:\n            _mod = _iu.module_from_spec(_sp)\n            _sp.loader.exec_module(_mod)\n            _fc = _mod.call\n            def _fast_w({all_params}):\n                _r = _fc({all_params})\n                if _r is NotImplemented: return _fb({all_params})\n                return _r\n            _fast_w.__name__ = _fb.__name__\n            _fast_w.__doc__ = _fb.__doc__\n            return _fast_w\n    except (ImportError, OSError, AttributeError):\n        pass\n    try:\n        _lib = _pys_ct.CDLL({so:?})\n    except OSError:\n        try:\n            _lib = _pys_ct.CDLL({so:?}, winmode=0)\n        except (OSError, TypeError):\n            return _fb\n    _cfn = getattr(_lib, {sym:?})\n    _cfn.argtypes = [{args}]\n    _cfn.restype = {ret}\n    def _wrapper({all_params}):\n        _trap = _PysTrapInfo(0, 0, 0)\n        _keepalive = []\n",
+                "def _pys_wrap_{py}(_fb):\n    try:\n        import importlib.util as _iu\n        _sp = _iu.spec_from_file_location(\"pys_ext_{sym}\", {so:?})\n        if _sp is not None and _sp.loader is not None:\n            _mod = _iu.module_from_spec(_sp)\n            _sp.loader.exec_module(_mod)\n            _fc = _mod.call\n            def _fast_w({all_params}):\n                _r = _fc({all_params})\n                if _r is NotImplemented: return _fb({all_params})\n                return _r\n            _fast_w.__name__ = _fb.__name__\n            _fast_w.__doc__ = _fb.__doc__\n            return _fast_w\n    except (ImportError, OSError, AttributeError):\n        pass\n    try:\n        _lib = _pys_ct.CDLL({so:?})\n    except OSError:\n        try:\n            _lib = _pys_ct.CDLL({so:?}, winmode=0)\n        except (OSError, TypeError):\n            return _fb\n    _cfn = getattr(_lib, {sym:?})\n    _cfn.argtypes = [{args}]\n    _cfn.restype = {ret}\n{free_setup}    def _wrapper({all_params}):\n        _trap = _PysTrapInfo(0, 0, 0)\n        _keepalive = []\n",
                 py = spec.py_name,
                 so = art.so_path.display().to_string(),
                 sym = art.c_symbol,
                 args = argtypes.join(", "),
                 ret = restype,
+                free_setup = free_setup,
                 all_params = all_params,
             ));
         } else {
             out.push_str(&format!(
-                "def _pys_wrap_{py}(_fb):\n    try:\n        _lib = _pys_ct.CDLL({so:?})\n    except OSError:\n        try:\n            _lib = _pys_ct.CDLL({so:?}, winmode=0)\n        except (OSError, TypeError):\n            return _fb\n    _cfn = getattr(_lib, {sym:?})\n    _cfn.argtypes = [{args}]\n    _cfn.restype = {ret}\n    def _wrapper({all_params}):\n        _trap = _PysTrapInfo(0, 0, 0)\n        _keepalive = []\n",
+                "def _pys_wrap_{py}(_fb):\n    try:\n        _lib = _pys_ct.CDLL({so:?})\n    except OSError:\n        try:\n            _lib = _pys_ct.CDLL({so:?}, winmode=0)\n        except (OSError, TypeError):\n            return _fb\n    _cfn = getattr(_lib, {sym:?})\n    _cfn.argtypes = [{args}]\n    _cfn.restype = {ret}\n{free_setup}    def _wrapper({all_params}):\n        _trap = _PysTrapInfo(0, 0, 0)\n        _keepalive = []\n",
                 py = spec.py_name,
                 so = art.so_path.display().to_string(),
                 sym = art.c_symbol,
                 args = argtypes.join(", "),
                 ret = restype,
+                free_setup = free_setup,
                 all_params = all_params,
             ));
         }
@@ -390,53 +420,99 @@ def _pys_list_to_slice(obj, slice_cls, expected_kind):
                     ));
                     call_args.push(format!("_slst_{}", p.name));
                 }
-                NativeType::Void | NativeType::Tuple(_) => {}
+                NativeType::Void
+                | NativeType::Tuple(_)
+                | NativeType::VecI64
+                | NativeType::VecF64
+                | NativeType::VecU8 => {}
             }
         }
         call_args.push("_pys_ct.byref(_trap)".to_string());
 
         let file_disp_esc = file_display.replace('\\', "\\\\").replace('"', "\\\"");
-        out.push_str(&format!("        _res = _cfn({})\n", call_args.join(", ")));
-        out.push_str(&format!(
-            "        if _trap.status == 1: return _fb({all_params})\n"
-        ));
-        out.push_str(&format!(
-            "        if _trap.status == 2: raise ZeroDivisionError(f\"division by zero at {file_disp_esc}:{{_trap.pys_line}}:{{_trap.pys_col}}\")\n"
-        ));
-        out.push_str(&format!(
-            "        if _trap.status == 3: raise IndexError(f\"index out of range at {file_disp_esc}:{{_trap.pys_line}}:{{_trap.pys_col}}\")\n"
-        ));
-        out.push_str(&format!(
-            "        if _trap.status == 4: raise ValueError(f\"invalid value at {file_disp_esc}:{{_trap.pys_line}}:{{_trap.pys_col}}\")\n"
-        ));
-        for p in &spec.params {
-            if p.mutates && matches!(p.ty, NativeType::ListI64 | NativeType::ListF64) {
-                out.push_str(&format!("        {n}[:] = _ka_{n}\n", n = p.name));
+        if owned_free_sym.is_some() {
+            out.push_str(&format!(
+                "        _res = _cfn({})\n        try:\n",
+                call_args.join(", ")
+            ));
+            out.push_str(&format!(
+                "            if _trap.status == 1: return _fb({all_params})\n"
+            ));
+            out.push_str(&format!(
+                "            if _trap.status == 2: raise ZeroDivisionError(f\"division by zero at {file_disp_esc}:{{_trap.pys_line}}:{{_trap.pys_col}}\")\n"
+            ));
+            out.push_str(&format!(
+                "            if _trap.status == 3: raise IndexError(f\"index out of range at {file_disp_esc}:{{_trap.pys_line}}:{{_trap.pys_col}}\")\n"
+            ));
+            out.push_str(&format!(
+                "            if _trap.status == 4: raise ValueError(f\"invalid value at {file_disp_esc}:{{_trap.pys_line}}:{{_trap.pys_col}}\")\n"
+            ));
+            for p in &spec.params {
+                if p.mutates && matches!(p.ty, NativeType::ListI64 | NativeType::ListF64) {
+                    out.push_str(&format!("            {n}[:] = _ka_{n}\n", n = p.name));
+                }
             }
-        }
-        if let NativeType::Struct(sh) | NativeType::StructVal(sh) = &spec.ret {
-            let entries: Vec<String> = sh
-                .fields
-                .iter()
-                .enumerate()
-                .map(|(fi, f)| format!("{:?}: _res._f{fi}", f.name))
-                .collect();
-            out.push_str(&format!(
-                "        return {{{}}}\n    _wrapper.__name__ = _fb.__name__\n    _wrapper.__doc__ = _fb.__doc__\n    return _wrapper\n",
-                entries.join(", ")
-            ));
-        } else if let NativeType::Tuple(elems) = &spec.ret {
-            let entries: Vec<String> = (0..elems.len()).map(|fi| format!("_res._f{fi}")).collect();
-            let tup_expr = if entries.len() == 1 {
-                format!("({},)", entries[0])
-            } else {
-                format!("({})", entries.join(", "))
-            };
-            out.push_str(&format!(
-                "        return {tup_expr}\n    _wrapper.__name__ = _fb.__name__\n    _wrapper.__doc__ = _fb.__doc__\n    return _wrapper\n"
-            ));
+            match &spec.ret {
+                NativeType::VecI64 => {
+                    out.push_str("            if _res.len == 0 or not _res.data: return []\n");
+                    out.push_str("            return list((_pys_ct.c_int64 * _res.len).from_address(_res.data))\n");
+                }
+                NativeType::VecF64 => {
+                    out.push_str("            if _res.len == 0 or not _res.data: return []\n");
+                    out.push_str("            return list((_pys_ct.c_double * _res.len).from_address(_res.data))\n");
+                }
+                NativeType::VecU8 => {
+                    out.push_str("            if _res.len == 0 or not _res.data: return b\"\"\n");
+                    out.push_str("            return _pys_ct.string_at(_res.data, _res.len)\n");
+                }
+                _ => unreachable!(),
+            }
+            out.push_str("        finally:\n            if _res.data: _free_fn(_res.data)\n");
+            out.push_str("    _wrapper.__name__ = _fb.__name__\n    _wrapper.__doc__ = _fb.__doc__\n    return _wrapper\n");
         } else {
-            out.push_str("        return _res\n    _wrapper.__name__ = _fb.__name__\n    _wrapper.__doc__ = _fb.__doc__\n    return _wrapper\n");
+            out.push_str(&format!("        _res = _cfn({})\n", call_args.join(", ")));
+            out.push_str(&format!(
+                "        if _trap.status == 1: return _fb({all_params})\n"
+            ));
+            out.push_str(&format!(
+                "        if _trap.status == 2: raise ZeroDivisionError(f\"division by zero at {file_disp_esc}:{{_trap.pys_line}}:{{_trap.pys_col}}\")\n"
+            ));
+            out.push_str(&format!(
+                "        if _trap.status == 3: raise IndexError(f\"index out of range at {file_disp_esc}:{{_trap.pys_line}}:{{_trap.pys_col}}\")\n"
+            ));
+            out.push_str(&format!(
+                "        if _trap.status == 4: raise ValueError(f\"invalid value at {file_disp_esc}:{{_trap.pys_line}}:{{_trap.pys_col}}\")\n"
+            ));
+            for p in &spec.params {
+                if p.mutates && matches!(p.ty, NativeType::ListI64 | NativeType::ListF64) {
+                    out.push_str(&format!("        {n}[:] = _ka_{n}\n", n = p.name));
+                }
+            }
+            if let NativeType::Struct(sh) | NativeType::StructVal(sh) = &spec.ret {
+                let entries: Vec<String> = sh
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .map(|(fi, f)| format!("{:?}: _res._f{fi}", f.name))
+                    .collect();
+                out.push_str(&format!(
+                    "        return {{{}}}\n    _wrapper.__name__ = _fb.__name__\n    _wrapper.__doc__ = _fb.__doc__\n    return _wrapper\n",
+                    entries.join(", ")
+                ));
+            } else if let NativeType::Tuple(elems) = &spec.ret {
+                let entries: Vec<String> =
+                    (0..elems.len()).map(|fi| format!("_res._f{fi}")).collect();
+                let tup_expr = if entries.len() == 1 {
+                    format!("({},)", entries[0])
+                } else {
+                    format!("({})", entries.join(", "))
+                };
+                out.push_str(&format!(
+                    "        return {tup_expr}\n    _wrapper.__name__ = _fb.__name__\n    _wrapper.__doc__ = _fb.__doc__\n    return _wrapper\n"
+                ));
+            } else {
+                out.push_str("        return _res\n    _wrapper.__name__ = _fb.__name__\n    _wrapper.__doc__ = _fb.__doc__\n    return _wrapper\n");
+            }
         }
 
         bindings.push((

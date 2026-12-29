@@ -1,0 +1,407 @@
+use sabik::codegen::cpp_gen::generate_cpp_regions;
+use sabik::frontend::compile_source;
+use sabik::lsp::server::{handle_lsp_message, path_to_uri, LspState};
+use serde_json::json;
+use std::path::PathBuf;
+use std::process::Command;
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("sabik_p12_{}_{}", tag, std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+fn sabik_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_sabik"))
+}
+
+fn detect_cxx() -> Option<&'static str> {
+    ["g++", "clang++"].into_iter().find(|c| {
+        Command::new(c)
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    })
+}
+
+#[test]
+fn track_b_dogfood_typing_and_branch_hoisting() {
+    let src = r#"from typing import Any, TypeAlias
+
+class Style:
+    color: str
+    def __init__(self, color: str) -> None:
+        self.color = color
+    def __add__(self, other: object) -> Style:
+        return self
+    def __radd__(self, other: object) -> Style:
+        return self
+
+StyleType: TypeAlias = Style | str
+ImplicitAlias = int | str
+
+def accept_obj(x: object) -> object:
+    if isinstance(x, int):
+        return x
+    return NotImplemented
+
+def make_frozen(items: list[str]) -> frozenset[str]:
+    return frozenset(items)
+
+def check_exceptions() -> bool:
+    try:
+        raise ExceptionGroup("eg", [ValueError("bad")])
+    except Exception:
+        return True
+
+def branch_hoist(flag: bool, n: int) -> str:
+    if flag:
+        label = "yes"
+        val = n
+    else:
+        label = "no"
+        val = "none"
+    _ = val
+    return label
+
+def union_any_binop(x: int | Any) -> Any:
+    return x + 5
+
+def style_add(a: Style, b: StyleType) -> Style:
+    if isinstance(b, Style):
+        return a + b
+    return a
+
+def alias_fn(v: ImplicitAlias) -> object:
+    return accept_obj(v)
+
+def check_object_top() -> object:
+    a: object = 42
+    b: object = "hi"
+    c: object = [1, 2]
+    _ = (a, b, c)
+    return a
+"#;
+    let dir = temp_dir("track_b");
+    let file = dir.join("dogfood.py");
+    std::fs::write(&file, src).unwrap();
+    let res = compile_source(&file, src, true);
+    let errs: Vec<_> = res
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == sabik::diagnostics::Severity::Error)
+        .collect();
+    assert!(errs.is_empty(), "expected 0 strict errors, got: {errs:#?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn track_c_cpp20_bytes_list_comp_append_parity_and_traps() {
+    let src = r#"@pure
+def bytes_xor(data: bytes, key: int) -> bytes:
+    out = bytearray(len(data))
+    for i in range(len(data)):
+        out[i] = data[i] ^ key
+    return bytes(out)
+
+@pure
+def make_squares(n: int) -> list[int]:
+    out: list[int] = []
+    for i in range(n):
+        out.append(i * i)
+    return out
+
+@pure
+def make_scaled(n: int) -> list[float]:
+    out: list[float] = []
+    for i in range(n):
+        out.append(float(i) * 0.5)
+    return out
+
+@pure
+def even_squares(n: int) -> list[int]:
+    return [i * i for i in range(n) if i % 2 == 0]
+
+@pure
+def bad_bytearray(n: int) -> bytes:
+    buf = bytearray(n)
+    for i in range(len(buf)):
+        buf[i] = i & 255
+    return bytes(buf)
+
+@pure
+def bad_byte_val(n: int, v: int) -> bytes:
+    buf = bytearray(n)
+    for i in range(n):
+        buf[i] = v
+    return bytes(buf)
+
+if __name__ == "__main__":
+    print("XOR", list(bytes_xor(b"\x00\x01\xff", 0x5a)))
+    print("XOR_EMPTY", list(bytes_xor(b"", 0x5a)))
+    print("SQ", make_squares(5))
+    print("SQ_EMPTY", make_squares(0))
+    print("SC", make_scaled(4))
+    print("LC", even_squares(8))
+    print("LC_EMPTY", even_squares(0))
+    try:
+        bad_bytearray(-1)
+        print("NEG_ERR", "NONE")
+    except ValueError:
+        print("NEG_ERR", "ValueError")
+    try:
+        bad_byte_val(2, 300)
+        print("OOB_BYTE", "NONE")
+    except ValueError:
+        print("OOB_BYTE", "ValueError")
+"#;
+    let dir = temp_dir("track_c");
+    let file = dir.join("returns.pys");
+    std::fs::write(&file, src).unwrap();
+
+    // Verify explain lowers all 6 functions to native C++20 tier
+    let exp_out = Command::new(sabik_bin())
+        .args(["explain", file.to_str().unwrap(), "--json"])
+        .output()
+        .expect("run sabik explain");
+    assert!(
+        exp_out.status.success(),
+        "explain failed: {}",
+        String::from_utf8_lossy(&exp_out.stderr)
+    );
+    let exp_json: serde_json::Value = serde_json::from_slice(&exp_out.stdout).unwrap();
+    for fname in [
+        "bytes_xor",
+        "make_squares",
+        "make_scaled",
+        "even_squares",
+        "bad_bytearray",
+        "bad_byte_val",
+    ] {
+        let tier = exp_json["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == fname)
+            .and_then(|f| f["tier"].as_str())
+            .unwrap_or("missing");
+        assert!(
+            matches!(tier, "native-scalar" | "native-simd-nogil"),
+            "expected {fname} to be native, got tier={tier}"
+        );
+    }
+
+    // Run under default, SABIK_NO_CAPI=1 (ctypes), and PYS_NO_CXX=1 (pure Python)
+    let run_mode = |envs: &[(&str, &str)]| -> String {
+        let mut cmd = Command::new(sabik_bin());
+        cmd.args(["run", file.to_str().unwrap()]);
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().expect("run sabik");
+        assert!(
+            out.status.success(),
+            "sabik run failed (envs={envs:?}):\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+
+    let out_default = run_mode(&[]);
+    let out_nocapi = run_mode(&[("SABIK_NO_CAPI", "1")]);
+    let out_nocxx = run_mode(&[("PYS_NO_CXX", "1")]);
+
+    assert_eq!(out_default, out_nocxx, "default vs pure Python mismatch");
+    assert_eq!(out_nocapi, out_nocxx, "ctypes vs pure Python mismatch");
+    assert!(out_default.contains("XOR [90, 91, 165]"));
+    assert!(out_default.contains("XOR_EMPTY []"));
+    assert!(out_default.contains("SQ [0, 1, 4, 9, 16]"));
+    assert!(out_default.contains("SC [0.0, 0.5, 1.0, 1.5]"));
+    assert!(out_default.contains("LC [0, 4, 16, 36]"));
+    assert!(out_default.contains("NEG_ERR ValueError"));
+    assert!(out_default.contains("OOB_BYTE ValueError"));
+
+    // Compile generated C++20 region directly with -Wall -Wextra -Werror (+ ASan/LSan smoke test on Linux)
+    if let Some(cxx) = detect_cxx() {
+        let compiled = compile_source(&file, src, false);
+        let hir = compiled.hir.expect("hir");
+        let analysis = compiled.analysis.expect("analysis");
+        let regions = generate_cpp_regions(&hir, &analysis, src, &compiled.lowered_parse_source);
+        assert!(regions.len() >= 4, "expected generated C++20 regions");
+        for reg in &regions {
+            let cpp_path = dir.join(format!("{}.cpp", reg.spec.c_symbol));
+            let so_path = dir.join(format!("{}.so", reg.spec.c_symbol));
+            std::fs::write(&cpp_path, &reg.cpp_source).unwrap();
+            let o = Command::new(cxx)
+                .args([
+                    "-std=c++20",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wno-unused-parameter",
+                    "-shared",
+                    "-fPIC",
+                ])
+                .arg(&cpp_path)
+                .arg("-o")
+                .arg(&so_path)
+                .output()
+                .expect("run cxx");
+            assert!(
+                o.status.success(),
+                "C++20 -Werror failed for {}:\n{}",
+                reg.spec.c_symbol,
+                String::from_utf8_lossy(&o.stderr)
+            );
+        }
+
+        #[cfg(target_os = "linux")]
+        if let Some(xor_reg) = regions.iter().find(|r| r.spec.py_name == "bytes_xor") {
+            let lc_reg = regions
+                .iter()
+                .find(|r| r.spec.py_name == "even_squares")
+                .expect("even_squares region");
+            let driver = dir.join("asan_driver.cpp");
+            let driver_bin = dir.join("asan_driver");
+            let code = format!(
+                "{}\n{}\n{}",
+                xor_reg.cpp_source,
+                lc_reg
+                    .cpp_source
+                    .split("extern \"C\" PysOwnedI64 pys_native_even_squares")
+                    .nth(1)
+                    .map(|rest| format!("extern \"C\" PysOwnedI64 pys_native_even_squares{rest}"))
+                    .unwrap_or_default(),
+                r#"
+#include <cassert>
+int main() {
+    PysTrapInfo trap{0, 0, 0};
+    uint8_t in_buf[3] = {0x00, 0x01, 0xff};
+    PysSliceU8 sl{in_buf, 3};
+    PysOwnedU8 out = pys_native_bytes_xor(sl, 0x5a, &trap);
+    assert(trap.status == 0 && out.len == 3 && out.data[0] == 0x5a && out.data[2] == 0xa5);
+    pys_free_u8(out.data);
+    PysOwnedI64 sq = pys_native_even_squares(8, &trap);
+    assert(trap.status == 0 && sq.len == 4 && sq.data[3] == 36);
+    pys_free_i64(sq.data);
+    return 0;
+}
+"#
+            );
+            std::fs::write(&driver, code).unwrap();
+            let build = Command::new(cxx)
+                .args([
+                    "-std=c++20",
+                    "-g",
+                    "-O1",
+                    "-fsanitize=address,leak",
+                    "-fno-omit-frame-pointer",
+                ])
+                .arg(&driver)
+                .arg("-o")
+                .arg(&driver_bin)
+                .output();
+            if let Ok(b) = build {
+                if b.status.success() {
+                    let run = Command::new(&driver_bin).output().expect("run asan driver");
+                    assert!(
+                        run.status.success(),
+                        "ASan/LSan failed:\n{}",
+                        String::from_utf8_lossy(&run.stderr)
+                    );
+                }
+            }
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn track_d_lsp_workspace_symbols_open_and_disk() {
+    let dir = temp_dir("track_d_lsp");
+    let disk_file = dir.join("math_utils.pys");
+    std::fs::write(
+        &disk_file,
+        "class VectorCalc:\n    def compute_norm(self, x: float) -> float:\n        return x\n\ndef disk_helper_fn(n: int) -> int:\n    return n\n",
+    )
+    .unwrap();
+    let open_file = dir.join("app.pys");
+    let open_uri = path_to_uri(&open_file);
+    let root_uri = path_to_uri(&dir);
+
+    let mut state = LspState::default();
+    let init_resp = handle_lsp_message(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "rootUri": root_uri }
+        }),
+        &mut state,
+    );
+    assert_eq!(
+        init_resp[0]["result"]["capabilities"]["workspaceSymbolProvider"],
+        json!(true)
+    );
+
+    handle_lsp_message(
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": open_uri,
+                    "languageId": "sabik",
+                    "version": 1,
+                    "text": "type MyAlias = int | str\n\ndef open_compute(x: int) -> int:\n    return x + 1\n"
+                }
+            }
+        }),
+        &mut state,
+    );
+
+    let all_resp = handle_lsp_message(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "workspace/symbol",
+            "params": { "query": "" }
+        }),
+        &mut state,
+    );
+    let syms = all_resp[0]["result"].as_array().expect("symbol array");
+    let find_sym = |name: &str| syms.iter().find(|s| s["name"] == name);
+    assert_eq!(find_sym("open_compute").unwrap()["kind"], json!(12));
+    assert_eq!(find_sym("MyAlias").unwrap()["kind"], json!(13));
+    assert_eq!(find_sym("VectorCalc").unwrap()["kind"], json!(5));
+    assert_eq!(find_sym("compute_norm").unwrap()["kind"], json!(6));
+    assert_eq!(
+        find_sym("compute_norm").unwrap()["containerName"],
+        json!("VectorCalc")
+    );
+    assert_eq!(find_sym("disk_helper_fn").unwrap()["kind"], json!(12));
+    assert!(find_sym("disk_helper_fn").unwrap()["location"]["uri"]
+        .as_str()
+        .unwrap()
+        .ends_with("math_utils.pys"));
+
+    // Case-insensitive query filtering
+    let q_resp = handle_lsp_message(
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "workspace/symbol",
+            "params": { "query": "COMPUTE" }
+        }),
+        &mut state,
+    );
+    let q_syms = q_resp[0]["result"].as_array().expect("filtered symbols");
+    assert_eq!(q_syms.len(), 2);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -35,6 +35,7 @@ pub struct CachedDocument {
 pub struct LspState {
     pub documents: HashMap<String, String>,
     pub cache: HashMap<String, CachedDocument>,
+    pub workspace_roots: Vec<PathBuf>,
     pub shutdown_requested: bool,
 }
 
@@ -610,35 +611,62 @@ pub fn handle_lsp_message(msg: &Value, state: &mut LspState) -> Vec<Value> {
     let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
 
     match method {
-        "initialize" => vec![json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "capabilities": {
-                    "textDocumentSync": 1,
-                    "hoverProvider": true,
-                    "codeActionProvider": true,
-                    "definitionProvider": true,
-                    "documentSymbolProvider": true,
-                    "documentFormattingProvider": true,
-                    "inlayHintProvider": true,
-                    "referencesProvider": true,
-                    "signatureHelpProvider": {
-                        "triggerCharacters": ["(", ","]
-                    },
-                    "renameProvider": {
-                        "prepareProvider": true
-                    },
-                    "completionProvider": {
-                        "triggerCharacters": [".", "[", "\"", "'"]
+        "initialize" => {
+            state.workspace_roots.clear();
+            if let Some(folders) = params["workspaceFolders"].as_array() {
+                for f in folders {
+                    if let Some(u) = f["uri"].as_str() {
+                        let p = uri_to_path(u);
+                        if p.is_dir() && !state.workspace_roots.contains(&p) {
+                            state.workspace_roots.push(p);
+                        }
                     }
-                },
-                "serverInfo": {
-                    "name": "sabik-lsp",
-                    "version": env!("CARGO_PKG_VERSION")
                 }
             }
-        })],
+            if state.workspace_roots.is_empty() {
+                if let Some(root_uri) = params["rootUri"].as_str() {
+                    let p = uri_to_path(root_uri);
+                    if p.is_dir() {
+                        state.workspace_roots.push(p);
+                    }
+                } else if let Some(root_path) = params["rootPath"].as_str() {
+                    let p = PathBuf::from(root_path);
+                    if p.is_dir() {
+                        state.workspace_roots.push(p);
+                    }
+                }
+            }
+            vec![json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "capabilities": {
+                        "textDocumentSync": 1,
+                        "hoverProvider": true,
+                        "codeActionProvider": true,
+                        "definitionProvider": true,
+                        "documentSymbolProvider": true,
+                        "workspaceSymbolProvider": true,
+                        "documentFormattingProvider": true,
+                        "inlayHintProvider": true,
+                        "referencesProvider": true,
+                        "signatureHelpProvider": {
+                            "triggerCharacters": ["(", ","]
+                        },
+                        "renameProvider": {
+                            "prepareProvider": true
+                        },
+                        "completionProvider": {
+                            "triggerCharacters": [".", "[", "\"", "'"]
+                        }
+                    },
+                    "serverInfo": {
+                        "name": "sabik-lsp",
+                        "version": env!("CARGO_PKG_VERSION")
+                    }
+                }
+            })]
+        }
         "shutdown" => {
             state.shutdown_requested = true;
             vec![json!({
@@ -854,8 +882,204 @@ pub fn handle_lsp_message(msg: &Value, state: &mut LspState) -> Vec<Value> {
                 "result": result
             })]
         }
+        "workspace/symbol" => {
+            let query = params["query"].as_str().unwrap_or("");
+            let result = resolve_workspace_symbols(query, state);
+            vec![json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": result
+            })]
+        }
         _ => Vec::new(),
     }
+}
+
+fn collect_workspace_py_files(dir: &Path, out: &mut Vec<PathBuf>, max_files: usize) {
+    if out.len() >= max_files {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if out.len() >= max_files {
+            return;
+        }
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_s = name.to_string_lossy();
+        if path.is_dir() {
+            if matches!(
+                name_s.as_ref(),
+                ".git"
+                    | ".venv"
+                    | "venv"
+                    | "__pycache__"
+                    | "node_modules"
+                    | "target"
+                    | ".sabik"
+                    | "dist"
+                    | "build"
+            ) {
+                continue;
+            }
+            collect_workspace_py_files(&path, out, max_files);
+        } else if path.is_file() {
+            let is_py = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| matches!(e, "pys" | "py" | "pyi"));
+            if is_py {
+                out.push(path);
+            }
+        }
+    }
+}
+
+fn push_doc_workspace_symbols(
+    uri: &str,
+    source: &str,
+    lowered_parse_source: &str,
+    query_lower: &str,
+    seen: &mut HashSet<(String, String)>,
+    out: &mut Vec<Value>,
+    max_results: usize,
+) {
+    if out.len() >= max_results {
+        return;
+    }
+    let sm = SourceMap::from_source(source);
+    let Ok(parsed) = parse_module_py314(lowered_parse_source, source) else {
+        return;
+    };
+    let mut emit = |name: &str, kind: u32, container: &str, byte_start: usize| {
+        if out.len() >= max_results {
+            return;
+        }
+        if !query_lower.is_empty() && !name.to_ascii_lowercase().contains(query_lower) {
+            return;
+        }
+        if !seen.insert((uri.to_string(), name.to_string())) {
+            return;
+        }
+        let pos = sm.byte_to_pos(source, byte_start);
+        out.push(json!({
+            "name": name,
+            "kind": kind,
+            "containerName": container,
+            "location": location_json(uri, pos.line, pos.column)
+        }));
+    };
+    for stmt in &parsed.module.body {
+        match stmt {
+            Stmt::FunctionDef(f) => emit(f.name.as_str(), 12, "", usize::from(f.range().start())),
+            Stmt::ClassDef(c) => {
+                let cname = c.name.as_str();
+                emit(cname, 5, "", usize::from(c.range().start()));
+                for inner in &c.body {
+                    if let Stmt::FunctionDef(m) = inner {
+                        emit(m.name.as_str(), 6, cname, usize::from(m.range().start()));
+                    }
+                }
+            }
+            Stmt::TypeAlias(ta) => {
+                if let Expr::Name(n) = ta.name.as_ref() {
+                    emit(n.id.as_str(), 13, "", usize::from(ta.range().start()));
+                }
+            }
+            Stmt::AnnAssign(aa) => {
+                if let Expr::Name(n) = aa.target.as_ref() {
+                    emit(n.id.as_str(), 13, "", usize::from(aa.range().start()));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn resolve_workspace_symbols(query: &str, state: &LspState) -> Value {
+    const MAX_FILES: usize = 256;
+    const MAX_FILE_BYTES: u64 = 256 * 1024;
+    const MAX_RESULTS: usize = 100;
+
+    let query_lower = query.trim().to_ascii_lowercase();
+    let mut out: Vec<Value> = Vec::new();
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut scanned_paths: HashSet<PathBuf> = HashSet::new();
+
+    // 1. Open in-memory documents first (reflects unsaved edits)
+    let mut open_uris: Vec<&String> = state.documents.keys().collect();
+    open_uris.sort();
+    for uri in open_uris {
+        if out.len() >= MAX_RESULTS {
+            break;
+        }
+        let p = uri_to_path(uri);
+        scanned_paths.insert(std::fs::canonicalize(&p).unwrap_or(p));
+        let text = &state.documents[uri];
+        let is_pys = uri.ends_with(".pys");
+        let lowered = if is_pys {
+            preprocess_pys(text).lowered_source
+        } else {
+            text.clone()
+        };
+        push_doc_workspace_symbols(
+            uri,
+            text,
+            &lowered,
+            &query_lower,
+            &mut seen,
+            &mut out,
+            MAX_RESULTS,
+        );
+    }
+
+    // 2. Recursive disk scan across workspace_roots
+    let mut disk_files: Vec<PathBuf> = Vec::new();
+    for root in &state.workspace_roots {
+        collect_workspace_py_files(root, &mut disk_files, MAX_FILES);
+    }
+    disk_files.sort();
+    for path in disk_files {
+        if out.len() >= MAX_RESULTS {
+            break;
+        }
+        let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if !scanned_paths.insert(canon) {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if meta.len() > MAX_FILE_BYTES {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let is_pys = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("pys"));
+        let lowered = if is_pys {
+            preprocess_pys(&text).lowered_source
+        } else {
+            text.clone()
+        };
+        let uri = path_to_uri(&path);
+        push_doc_workspace_symbols(
+            &uri,
+            &text,
+            &lowered,
+            &query_lower,
+            &mut seen,
+            &mut out,
+            MAX_RESULTS,
+        );
+    }
+
+    json!(out)
 }
 
 fn resolve_rich_hover(uri: &str, line_0: usize, char_0: usize, state: &LspState) -> Value {

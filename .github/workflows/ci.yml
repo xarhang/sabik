@@ -3,8 +3,32 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'site/**'
+      - 'docs/**'
+      - 'README.md'
+      - 'CHANGELOG.md'
+      - 'SECURITY.md'
+      - 'CONTRIBUTING.md'
+      - 'CODE_OF_CONDUCT.md'
+      - 'PROJECT_INDEX.md'
+      - 'PLAN.md'
+      - 'context7.json'
+      - 'skills/**'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - 'site/**'
+      - 'docs/**'
+      - 'README.md'
+      - 'CHANGELOG.md'
+      - 'SECURITY.md'
+      - 'CONTRIBUTING.md'
+      - 'CODE_OF_CONDUCT.md'
+      - 'PROJECT_INDEX.md'
+      - 'PLAN.md'
+      - 'context7.json'
+      - 'skills/**'
 
 jobs:
   linux:
@@ -75,7 +99,7 @@ jobs:
       - name: Run core tests on macOS (default & standalone)
         run: |
           cargo test --lib --test phase1a_core
-          cargo test --no-default-features --lib --test phase1a_core --test phase5_fastcall_sandbox --test phase6_dogfood_and_vsix --test phase8_list_native_and_ecosystem --test phase9_security_hardening_and_watch --test phase10_deep_security_audit --test phase11_tracks123
+          cargo test --no-default-features --lib --test phase1a_core --test phase5_fastcall_sandbox --test phase6_dogfood_and_vsix --test phase8_list_native_and_ecosystem --test phase9_security_hardening_and_watch --test phase10_deep_security_audit --test phase11_tracks123 --test phase12_tracks_abcd
           cargo run --no-default-features -- check examples/valid.pys --format sarif > /dev/null
           cargo run --no-default-features -- audit examples/ai_order_pipeline --json > /dev/null
 
@@ -102,6 +126,6 @@ jobs:
         shell: bash
         run: |
           cargo test --lib --test phase1a_core
-          cargo test --no-default-features --lib --test phase1a_core --test phase5_fastcall_sandbox --test phase6_dogfood_and_vsix --test phase8_list_native_and_ecosystem --test phase9_security_hardening_and_watch --test phase10_deep_security_audit --test phase11_tracks123
+          cargo test --no-default-features --lib --test phase1a_core --test phase5_fastcall_sandbox --test phase6_dogfood_and_vsix --test phase8_list_native_and_ecosystem --test phase9_security_hardening_and_watch --test phase10_deep_security_audit --test phase11_tracks123 --test phase12_tracks_abcd
           cargo run --no-default-features -- check examples/valid.pys --format sarif > /dev/null
           cargo run --no-default-features -- audit examples/ai_order_pipeline --json > /dev/null

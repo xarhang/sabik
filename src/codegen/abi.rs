@@ -13,6 +13,9 @@ pub enum NativeType {
     SliceF64,
     ListI64,
     ListF64,
+    VecI64,
+    VecF64,
+    VecU8,
     Tuple(Vec<NativeType>),
     Struct(ObjectShape),
     StructVal(ObjectShape),
@@ -64,6 +67,7 @@ pub const CPP_PREAMBLE: &str = r#"#ifdef SABIK_HAS_PYTHON_H
 #endif
 #include <cstdint>
 #include <cstddef>
+#include <cstring>
 #include <cmath>
 #include <climits>
 #include <atomic>
@@ -105,6 +109,25 @@ struct PysSliceF64 {
     double* data;
     size_t len;
 };
+
+struct PysOwnedI64 {
+    int64_t* data;
+    size_t len;
+};
+
+struct PysOwnedF64 {
+    double* data;
+    size_t len;
+};
+
+struct PysOwnedU8 {
+    uint8_t* data;
+    size_t len;
+};
+
+void pys_free_i64(int64_t* p) { delete[] p; }
+void pys_free_f64(double* p) { delete[] p; }
+void pys_free_u8(uint8_t* p) { delete[] p; }
 }
 
 [[maybe_unused]] static inline void pys_set_trap(PysTrapInfo* trap, int32_t st, uint32_t line, uint32_t col) {

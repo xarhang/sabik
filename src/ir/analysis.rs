@@ -144,7 +144,10 @@ pub fn analyze_hir_regions(
 
         let ret_native = matches!(
             hf.sig.return_type,
-            PysType::Int | PysType::Float | PysType::Bool | PysType::NoneType
+            PysType::Int | PysType::Float | PysType::Bool | PysType::NoneType | PysType::Bytes
+        ) || matches!(
+            &hf.sig.return_type,
+            PysType::List(inner) if matches!(**inner, PysType::Int | PysType::Float)
         ) || matches!(&hf.sig.return_type, PysType::Object(s) if s.is_all_native_scalars())
             || matches!(
                 &hf.sig.return_type,
@@ -185,7 +188,7 @@ pub fn analyze_hir_regions(
                         "Return type '{}' is not native-unboxable",
                         hf.sig.return_type
                     ),
-                    hint: "Return int/float/bool/None or a scalar interface for C++20 lowering."
+                    hint: "Return int/float/bool/None, bytes, list[int|float], tuple[...], or a scalar interface for C++20 lowering."
                         .to_string(),
                 }),
             )

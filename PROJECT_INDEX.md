@@ -99,29 +99,31 @@ sha256sum PLAN.md Cargo.toml build.rs README.md llms.txt src/*.rs src/**/*.rs ex
 | `.gitignore` | P4 | `verified` | 16 | `358070526953` | Ignores `/target/`, `.venv/`, `__pycache__/`, `*.so`, `.pys/` |
 | `install.sh` | P4 | `verified` | 94 | `5e1269e72fb4` | POSIX one-liner installer (SHA-256 verified release download or `--from-source` build into `~/.local/bin/sabik`) |
 | `install.ps1` | P4 | `verified` | 50 | `77d1a261e68f` | Windows PowerShell one-liner installer (SHA-256 verified + User `PATH` setup) |
-| `.github/workflows/ci.yml` | P4 | `verified` | 107 | `88a780fde4ba` | GitHub Actions CI (SHA-256 checkout, dual-mode clippy/tests, live `phase5_fastcall_sandbox` on macOS & Windows, 3-OS matrix) |
+| `.github/workflows/ci.yml` | P4 | `verified` | 133 | `—` | GitHub Actions CI (SHA-256 checkout, `paths-ignore` for docs/site/markdown/context7/skills, dual-mode clippy/tests, `phase12_tracks_abcd` on macOS & Windows) |
 | `.github/workflows/release.yml` | P4 | `verified` | 168 | `155348e62b6e` | GitHub Actions tag release (`v*`): native Linux `x86_64`+`aarch64`, macOS `aarch64`, Windows `x64`, `maturin` wheels/sdist, and PyPI Trusted Publisher |
 | `.github/workflows/pages.yml` | P4 | `verified` | 46 | `9aaba060cabf` | GitHub Pages deployment workflow (`SHA-256` checkout, `configure-pages@v6`, `upload-pages-artifact@v5`, `deploy-pages@v5` Node 24, stages `llms.txt`/`llms-full.txt`) |
 | `.github/dependabot.yml` | P4 | `verified` | 10 | `514557e7c518` | Weekly Dependabot security updates for Cargo & GitHub Actions |
 | `.github/ISSUE_TEMPLATE/bug_report.md` | P4 | `verified` | 34 | `f67b06f7da69` | Bug report template with environment & minimal `.pys` repro fields |
 | `.github/ISSUE_TEMPLATE/feature_request.md` | P4 | `verified` | 21 | `f5adcfd3d982` | Feature request template |
 | `.github/pull_request_template.md` | P4 | `verified` | 12 | `c9782f4a2cf8` | Pull request verification checklist |
-| `docs/language-guide.md` | P4 | `verified` | 144 | `f32b8d94e7c7` | User guide for `.pys` syntax, PEP 561/`@overload`/`Self`/`TypeGuard`/`TypeIs`/`ParamSpec`/`TypedDict`, `METH_FASTCALL` `Py_buffer` & rich LSP |
-| `docs/cli-reference.md` | P4 | `verified` | 113 | `316466f3775b` | Complete reference for all 17 `sabik` CLI subcommands (incl. cross-OS AppContainer/Job/Seatbelt sandbox, `--format sarif`, `audit`, `migrate`) |
+| `docs/language-guide.md` | P4 | `verified` | 151 | `—` | User guide for `.pys` syntax, dogfood fixes, C++20 `bytes`/`list`/`tuple` returns & `ListComp`, 12-capability LSP |
+| `docs/cli-reference.md` | P4 | `verified` | 140 | `—` | Complete reference for all 18 `sabik` CLI subcommands (incl. cross-OS AppContainer/Job/Seatbelt sandbox, `--format sarif`, `audit`, `migrate`, 12-capability LSP) |
 | `docs/error-codes.md` | P4 | `verified` | 18 | `5fcd652d529e` | Reference table for diagnostics `E001`–`E012` |
-| `site/index.html` | P4 | `verified` | 564 | `5522a4190b67` | Sabik GitHub Pages landing page (`v0.1.3`) with Shared-HIR positioning, cross-OS sandbox scope & fresh synced benchmarks |
-| `site/docs/index.html` | P4 | `verified` | 304 | `4d153ac38eaa` | Searchable Sabik docs portal (`v0.1.3`, updated prelude, 17 CLI commands, cross-OS sandbox w/ AppContainer/Job/Seatbelt, rich LSP & `E001`–`E012`) |
+| `context7.json` | P4 | `verified` | 22 | `—` | Context7 indexing schema (`docs`, `examples`, rules) |
+| `site/og-image.png` | P4 | `verified` | — | `—` | 1200×630 Open Graph / Twitter social preview image |
+| `site/index.html` | P4 | `verified` | 586 | `—` | Sabik GitHub Pages landing page (`v0.1.3`) with `og:image`, Shared-HIR positioning & fresh synced benchmarks |
+| `site/docs/index.html` | P4 | `verified` | 653 | `—` | Searchable Sabik docs portal (`v0.1.3`, 11 dense sections, `og:image`, 18 CLI commands, C++20 `v16` owned returns, 12-capability LSP & `E001`–`E012`) |
 | `site/assets/style.css` | P4 | `verified` | 1183 | `f682699796ef` | Dark-first + light developer design system, frosted header, IDE code window chrome, token palette, scroll reveal & command palette |
 | `site/assets/app.js` | P4 | `verified` | 503 | `fefe5d6afbca` | Deterministic single-pass highlighter (`pys`/`py`/`cpp`/`bash`/`json`), showcase tabs, animated bars, `IntersectionObserver` & `Cmd+K` search |
 | `site/assets/favicon.svg` | P4 | `verified` | 17 | `299e6a215ccb` | Crisp geometric `pys` SVG icon |
 | `site/robots.txt` | P4 | `verified` | 4 | `e15e94c1821e` | Search crawler rules + XML sitemap pointer (`xarhang.github.io/sabik`) |
 | `site/sitemap.xml` | P4 | `verified` | 23 | `eee57fc514cd` | XML sitemap (`/` · `/docs/` · `/llms.txt` · `/llms-full.txt`) |
 | `editors/vscode/package.json` | P4 | `verified` | 55 | `223e827fc3e3` | VS Code / Cursor `sabik-vscode` (`0.1.3`) `.pys` language, grammar & LSP extension manifest |
-| `editors/vscode/extension.js` | P4 | `verified` | 437 | `656a0a541955` | Zero-dependency stdio LSP client (`diagnostics`, rich `hover`, `documentSymbol`, `signatureHelp`, `rename`, `codeAction`, `definition`, `completion`) |
+| `editors/vscode/extension.js` | P4 | `verified` | 540 | `—` | Zero-dependency stdio LSP client (12 capabilities incl. `formatting`, `inlayHint`, `references`, `workspace/symbol`) |
 | `editors/vscode/language-configuration.json` | P4 | `verified` | 28 | `c6b47cb541b5` | Brackets, comments & indentation rules for `.pys` |
 | `editors/vscode/syntaxes/sabik.tmLanguage.json` | P4 | `verified` | 26 | — | TextMate grammar highlighting `interface`, prelude types & decorators (`source.sabik`) |
 | `editors/vscode/README.md` | P4 | `verified` | 14 | `c857df24aa42` | Local installation & LSP setup guide for VS Code / Cursor `.pys` extension |
-| `benchmarks/bench.py` | P4 | `verified` | 158 | `ec6efaf2b92f` | Reproducible benchmark script (`sabik run` vs `SABIK_NO_CAPI=1` vs `python3`, incl. `50k x dot_f64[64]` small-call FFI) |
+| `benchmarks/bench.py` | P4 | `verified` | 211 | `—` | Reproducible benchmark script (`sabik run` vs `SABIK_NO_CAPI=1` vs `python3`, incl. `bytes_xor`, `list_comp`, `tuple_stats`, `50k x dot_f64[64]`) |
 | `benchmarks/bench_compare.py` | P4 | `verified` | 689 | `5f504a78ba5d` | Multi-axis empirical benchmark (`CPython`, `Raw C++20`, `Cython`, `Pydantic`, `Pyright`, `ty`, `mypy`, `Docker`, `x2`/`Pon` slots) |
 | `llms.txt` | P1A | `verified` | 53 | `6c6902dcfadc` | Compact (`4,781` B, `<2,000`-token) CLI & `.pys` syntax reference embedded via `include_str!` |
 | `llms-full.txt` | P4 | `verified` | 226 | `d5ddc3f1a869` | Complete single-file AI-agent reference (`sabik docs --llm-full`) |

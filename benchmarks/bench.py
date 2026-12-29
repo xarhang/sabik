@@ -44,15 +44,41 @@ def struct_loop(p: Point, reps: int) -> float:
         acc += (p["x"] * p["x"] + p["y"] * p["y"]) * float(p["weight"])
     return acc
 
+@pure
+def bytes_xor(data: bytes, key: int) -> bytes:
+    out = bytearray(len(data))
+    for i in range(len(data)):
+        out[i] = data[i] ^ key
+    return bytes(out)
+
+@pure
+def list_comp(n: int) -> list[int]:
+    return [i * i for i in range(n) if i % 2 == 0]
+
+@pure
+def tuple_stats(a: f64_array) -> tuple[float, float, int]:
+    s = 0.0
+    mx = a[0]
+    for i in range(len(a)):
+        v = a[i]
+        s += v
+        if v > mx:
+            mx = v
+    return (s, mx, len(a))
+
 def run_bench() -> None:
     a = f64_array([0.5] * 2000000)
     b = f64_array([2.0] * 2000000)
+    raw = bytes([i & 255 for i in range(500000)])
     pt: Point = {"x": 3.0, "y": 4.0, "weight": 2}
 
     t0 = time.perf_counter(); r1 = sum_sq(2000000); t1 = (time.perf_counter() - t0) * 1000
     t0 = time.perf_counter(); r2 = par_sum_sq(2000000); t2 = (time.perf_counter() - t0) * 1000
     t0 = time.perf_counter(); r3 = dot_f64(a, b); t3 = (time.perf_counter() - t0) * 1000
     t0 = time.perf_counter(); r4 = struct_loop(pt, 2000000); t4 = (time.perf_counter() - t0) * 1000
+    t0 = time.perf_counter(); r6 = bytes_xor(raw, 0x5A); t6 = (time.perf_counter() - t0) * 1000
+    t0 = time.perf_counter(); r7 = list_comp(500000); t7 = (time.perf_counter() - t0) * 1000
+    t0 = time.perf_counter(); r8 = tuple_stats(a); t8 = (time.perf_counter() - t0) * 1000
     sa = f64_array([0.5] * 64)
     sb = f64_array([2.0] * 64)
     t0 = time.perf_counter()
@@ -60,7 +86,8 @@ def run_bench() -> None:
         dot_f64(sa, sb)
     t5 = (time.perf_counter() - t0) * 1000
     assert r1 == r2
-    print(f"RESULT sum_sq={t1:.2f} par_sum_sq={t2:.2f} dot_f64={t3:.2f} struct_loop={t4:.2f} small_calls={t5:.2f}")
+    assert len(r6) == len(raw) and len(r7) == 250000 and r8[2] == len(a)
+    print(f"RESULT sum_sq={t1:.2f} par_sum_sq={t2:.2f} dot_f64={t3:.2f} struct_loop={t4:.2f} bytes_xor={t6:.2f} list_comp={t7:.2f} tuple_stats={t8:.2f} small_calls={t5:.2f}")
 
 run_bench()
 """
@@ -86,21 +113,44 @@ def struct_loop(p, reps: int) -> float:
         acc += (p["x"] * p["x"] + p["y"] * p["y"]) * float(p["weight"])
     return acc
 
+def bytes_xor(data: bytes, key: int) -> bytes:
+    out = bytearray(len(data))
+    for i in range(len(data)):
+        out[i] = data[i] ^ key
+    return bytes(out)
+
+def list_comp(n: int) -> list:
+    return [i * i for i in range(n) if i % 2 == 0]
+
+def tuple_stats(a):
+    s = 0.0
+    mx = a[0]
+    for i in range(len(a)):
+        v = a[i]
+        s += v
+        if v > mx:
+            mx = v
+    return (s, mx, len(a))
+
 a = array.array("d", [0.5] * 2000000)
 b = array.array("d", [2.0] * 2000000)
+raw = bytes([i & 255 for i in range(500000)])
 pt = {"x": 3.0, "y": 4.0, "weight": 2}
 
 t0 = time.perf_counter(); r1 = sum_sq(2000000); t1 = (time.perf_counter() - t0) * 1000
 t0 = time.perf_counter(); r2 = sum_sq(2000000); t2 = (time.perf_counter() - t0) * 1000
 t0 = time.perf_counter(); r3 = dot_f64(a, b); t3 = (time.perf_counter() - t0) * 1000
 t0 = time.perf_counter(); r4 = struct_loop(pt, 2000000); t4 = (time.perf_counter() - t0) * 1000
+t0 = time.perf_counter(); r6 = bytes_xor(raw, 0x5A); t6 = (time.perf_counter() - t0) * 1000
+t0 = time.perf_counter(); r7 = list_comp(500000); t7 = (time.perf_counter() - t0) * 1000
+t0 = time.perf_counter(); r8 = tuple_stats(a); t8 = (time.perf_counter() - t0) * 1000
 sa = array.array("d", [0.5] * 64)
 sb = array.array("d", [2.0] * 64)
 t0 = time.perf_counter()
 for _ in range(50000):
     dot_f64(sa, sb)
 t5 = (time.perf_counter() - t0) * 1000
-print(f"RESULT sum_sq={t1:.2f} par_sum_sq={t2:.2f} dot_f64={t3:.2f} struct_loop={t4:.2f} small_calls={t5:.2f}")
+print(f"RESULT sum_sq={t1:.2f} par_sum_sq={t2:.2f} dot_f64={t3:.2f} struct_loop={t4:.2f} bytes_xor={t6:.2f} list_comp={t7:.2f} tuple_stats={t8:.2f} small_calls={t5:.2f}")
 """
 
 def parse_result(stdout: str) -> dict[str, float]:
@@ -143,6 +193,9 @@ def main():
             ("par_sum_sq", "par_sum_sq (par_range)"),
             ("dot_f64", "dot_f64 (f64_array O(1))"),
             ("struct_loop", "struct_loop (interface)"),
+            ("bytes_xor", "bytes_xor (500K bytes)"),
+            ("list_comp", "list_comp (500K even sq)"),
+            ("tuple_stats", "tuple_stats (2M -> 3-tup)"),
             ("small_calls", "50k x dot_f64[64] calls"),
         ]:
             sp = py_ms[key] / max(pys_ms[key], 0.001)

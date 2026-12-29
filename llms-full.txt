@@ -82,11 +82,11 @@ Verified transitively across the call graph (`E011`):
 
 ## 4. Hybrid C++20 Hot-Loop Compiler & Python Parity
 
-Qualifying pure functions with numeric or byte loops compile to cached C++20 shared libraries (`~/.sabik/cache/`, parallel cold build capped to `clamp(1, 8)` workers, cache prefix `v15`):
+Qualifying pure functions with numeric or byte loops compile to cached C++20 shared libraries (`~/.sabik/cache/`, parallel cold build capped to `clamp(1, 8)` workers, cache prefix `v16`):
 - **Inputs:** `int`, `float`, `bool`, ASCII `str`, `bytes`/`bytearray` (`PysSliceU8` zero-copy `uint8_t*` `Py_buffer`, read-only mutation `TypeError`, `0..255` `ValueError` trap), `i64_array`/`f64_array`/`memoryview` (`itemsize=8`, C-contiguous), plain `list[int]`/`list[float]` (with write-back & post-call size check), scalar `interface`, `list[Interface]`.
-- **Returns:** `int`, `float`, `bool`, `None`, scalar `interface`, fixed-arity scalar `tuple[...]` (`1..=8` elements of `int`/`float`/`bool`).
+- **Returns:** `int`, `float`, `bool`, `None`, `bytes` (`PysOwnedU8`, `bytearray(n)`/`bytes(buf)`), `list[int]`/`list[float]` (`PysOwnedI64`/`F64`, `out: list[int] = []` + `append`, single-generator `range` list comp), scalar `interface`, fixed-arity scalar `tuple[...]` (`1..=8` elements of `int`/`float`/`bool`).
 - **Control flow & math:** `break`/`continue`, ternary, chained cmp, direct `for x in arr:`, extended `math.*`, 2-arg `min`/`max`, nested loops, `par_range` (`+=`, `@fast_math` float `+=`, `min`/`max`, 1D `out[i]`, 2D `out[i * cols + j]`).
-- **Parity & Non-Re-Entrant ABI:** `-ffp-contract=off`, `-7 // 2 == -4`, `-7 % 2 == 1`, `round(2.5) == 2`, `__builtin_*_overflow` + `abs(INT64_MIN)` + `INT64_MIN // -1` BigInt trap, exact non-re-entrant `Py*CheckExact` in `METH_FASTCALL` (`SABIK_NO_CAPI=1` disables) and matching exact `ctypes` guards (`_f{idx}` struct fields), hash-mangled non-ASCII C++20 identifiers (`pys_u_<hash>`), and octal `cpp_string_literal` escaping.
+- **Parity & Non-Re-Entrant ABI:** `-ffp-contract=off`, `-7 // 2 == -4`, `-7 % 2 == 1`, `round(2.5) == 2`, `__builtin_*_overflow` + `abs(INT64_MIN)` + `INT64_MIN // -1` BigInt trap, `bytearray(-n)` / `>1 GiB` / byte outside `0..255` traps, exact non-re-entrant `Py*CheckExact` in `METH_FASTCALL` (`SABIK_NO_CAPI=1` disables), RAII `_SabikOwnedGuard_*` + hoisted `ctypes` `try ... finally: pys_free_*`, hash-mangled non-ASCII C++20 identifiers (`pys_u_<hash>`), and octal `cpp_string_literal` escaping.
 
 ---
 
@@ -110,14 +110,14 @@ Qualifying pure functions with numeric or byte loops compile to cached C++20 sha
 | `sabik add <pkgs...>` | Install packages into `.venv` (`uv`/`pip`, rejects flags) | — |
 | `sabik init [dir]` | Scaffold config/IDE/MCP/AGENTS | `--force` |
 | `sabik docs` | Print docs for AI agents | `--llm`, `--llm-full` |
-| `sabik lsp` | Start 11-capability incremental stdio LSP | — |
+| `sabik lsp` | Start 12-capability incremental stdio LSP | — |
 | `sabik mcp` | Start 6-tool stdio MCP JSON-RPC server | — |
 
 Environment variables: `SABIK_NO_CXX`/`PYS_NO_CXX`, `SABIK_NO_CAPI`, `SABIK_CXX`/`PYS_CXX`, `SABIK_CACHE_DIR`/`PYS_CACHE_DIR`, `PYO3_PYTHON`, `VIRTUAL_ENV`, `PYTHONPATH`, `SABIK_FUZZ_SCALE`, `SABIK_FUZZ_SEED`, `SABIK_FUZZ_POC_DIR`.
 
 ---
 
-## 6. MCP Server (6 Tools) & Pro LSP (11 Capabilities)
+## 6. MCP Server (6 Tools) & Pro LSP (12 Capabilities)
 
 ### MCP Tools (`sabik mcp`, 16 MiB line limit, CWE-22 path traversal guard, isolated temp dirs)
 - `sabik_check_virtual(path, source, strict?)` — in-RAM unified Type + Effect + Perf-Tier check.
@@ -128,7 +128,7 @@ Environment variables: `SABIK_NO_CXX`/`PYS_NO_CXX`, `SABIK_NO_CAPI`, `SABIK_CXX`
 - `sabik_sandbox_run(path, source, allow_net?)` — runs snippet in isolated child sandbox.
 
 ### LSP Capabilities (`sabik lsp`)
-`publishDiagnostics` (incremental `sig_sha256` invalidation), rich `hover`, `codeAction` (`FixPatch`), local/cross-file `definition`, `completion` (`.`/`[`/`"`/`'`), `documentSymbol`, `signatureHelp` (`(`/` ,`), UTF-16-safe `prepareRename`/`rename`, `formatting` (`sabik fmt`), `inlayHint` (tier + effect badges), and cross-file `references` (`includeDeclaration`).
+`publishDiagnostics` (incremental `sig_sha256` invalidation), rich `hover`, `codeAction` (`FixPatch`), local/cross-file `definition`, `completion` (`.`/`[`/`"`/`'`), `documentSymbol`, `workspace/symbol` (open docs + bounded disk scan), `signatureHelp` (`(`/` ,`), UTF-16-safe `prepareRename`/`rename`, `formatting` (`sabik fmt`), `inlayHint` (tier + effect badges), and cross-file `references` (`includeDeclaration`).
 
 ---
 
@@ -152,7 +152,7 @@ Environment variables: `SABIK_NO_CXX`/`PYS_NO_CXX`, `SABIK_NO_CAPI`, `SABIK_CXX`
 ## 8. Fuzzing, Mutation Audit & Cross-OS Sandbox
 
 - **Verified Fuzzing & PoC Bundles:** `sabik test --fuzz --poc-dir <dir>` replays failures 2× in isolated subprocesses (`flaky_filtered`) and emits `repro.py` + `verify.sh` + `report.json`.
-- **5-Layer Suite & Soundness Fuzzer:** `tests/phase7_five_layer_fuzz.rs` (dual `g++`/`clang++` `ASan`/`UBSan`/`TSan`, `parse_json` parity, LSP/MCP fuzz) + 60-program property-based strict soundness fuzzer in `tests/phase11_tracks123.rs`.
+- **5-Layer Suite & Soundness Fuzzer:** `tests/phase7_five_layer_fuzz.rs` (dual `g++`/`clang++` `ASan`/`UBSan`/`TSan`, `parse_json` parity, LSP/MCP fuzz), 60-program property-based strict soundness fuzzer in `tests/phase11_tracks123.rs`, and `tests/phase12_tracks_abcd.rs` (dogfooding fixes, C++20 owned returns/`-Werror`/ASan/LSan, LSP `workspace/symbol`).
 - **5 `cargo-fuzz` Targets (`fuzz/`):** `fuzz_frontend_fmt`, `fuzz_codegen_cpp`, `fuzz_lsp_stateful`, `fuzz_mcp_jsonrpc`, `fuzz_transformer_effects`.
 - **Mutation Audit (`scripts/mutation_audit.py`):** 18 isolated security/soundness mutants (`M01`–`M18`), **`18/18 (100.0%)` killed**.
 - **Cross-OS Sandbox (`sabik run --sandbox`):**

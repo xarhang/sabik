@@ -11,7 +11,11 @@
   <meta property="og:title" content="Sabik (sabik) — Strict-Typed Python Superset &amp; Selective C++20 Compiler">
   <meta property="og:description" content="Static typing, boundary validation, selective C++20 loop compilation with CPython parity, Linux Landlock/Seccomp sandboxing, and MCP/LSP tooling in a single Rust binary.">
   <meta property="og:url" content="https://xarhang.github.io/sabik/">
-  <meta name="twitter:card" content="summary">
+  <meta property="og:image" content="https://xarhang.github.io/sabik/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://xarhang.github.io/sabik/og-image.png">
   <meta name="twitter:title" content="Sabik (sabik)">
   <meta name="twitter:description" content="Rust-based static type checker, selective C++20 hot-loop compiler, and Linux sandbox for Python 3.12+.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -406,14 +410,14 @@ extern "C" int64_t pys_native_sum_sq(int64_t n, PysTrapInfo* _pys_trap) {
           <div class="bench-card">
             <div class="bench-card-top">
               <span class="bench-name"><code>sum_sq</code> · checked <code>int64</code> loop</span>
-              <span class="bench-speedup">170.5x faster</span>
+              <span class="bench-speedup">171.5x faster</span>
             </div>
             <div class="bench-row">
-              <div class="bench-meta"><span>CPython 3.14.4</span><span>136.42 ms</span></div>
+              <div class="bench-meta"><span>CPython 3.14.4</span><span>142.36 ms</span></div>
               <div class="bench-track"><div class="bench-bar-fill cpython" data-width="100"></div></div>
             </div>
             <div class="bench-row">
-              <div class="bench-meta"><span>Sabik (warm cache)</span><span>0.80 ms</span></div>
+              <div class="bench-meta"><span>Sabik (warm cache)</span><span>0.83 ms</span></div>
               <div class="bench-track"><div class="bench-bar-fill sabik" data-width="0.6"></div></div>
             </div>
           </div>
@@ -421,45 +425,45 @@ extern "C" int64_t pys_native_sum_sq(int64_t n, PysTrapInfo* _pys_trap) {
           <div class="bench-card">
             <div class="bench-card-top">
               <span class="bench-name"><code>par_sum_sq</code> · <code>par_range</code> multi-thread</span>
-              <span class="bench-speedup">119.4x faster</span>
+              <span class="bench-speedup">165.6x faster</span>
             </div>
             <div class="bench-row">
-              <div class="bench-meta"><span>CPython 3.14.4</span><span>126.52 ms</span></div>
+              <div class="bench-meta"><span>CPython 3.14.4</span><span>127.54 ms</span></div>
               <div class="bench-track"><div class="bench-bar-fill cpython" data-width="100"></div></div>
             </div>
             <div class="bench-row">
-              <div class="bench-meta"><span>Sabik (warm cache)</span><span>1.06 ms</span></div>
-              <div class="bench-track"><div class="bench-bar-fill sabik" data-width="0.8"></div></div>
+              <div class="bench-meta"><span>Sabik (warm cache)</span><span>0.77 ms</span></div>
+              <div class="bench-track"><div class="bench-bar-fill sabik" data-width="0.6"></div></div>
             </div>
           </div>
 
           <div class="bench-card">
             <div class="bench-card-top">
               <span class="bench-name"><code>dot_f64</code> · <code>f64_array</code> O(1) buffer</span>
-              <span class="bench-speedup">60.1x faster</span>
+              <span class="bench-speedup">63.0x faster</span>
             </div>
             <div class="bench-row">
-              <div class="bench-meta"><span>CPython 3.14.4</span><span>184.98 ms</span></div>
+              <div class="bench-meta"><span>CPython 3.14.4</span><span>169.41 ms</span></div>
               <div class="bench-track"><div class="bench-bar-fill cpython" data-width="100"></div></div>
             </div>
             <div class="bench-row">
-              <div class="bench-meta"><span>Sabik (warm cache)</span><span>3.08 ms</span></div>
-              <div class="bench-track"><div class="bench-bar-fill sabik" data-width="1.7"></div></div>
+              <div class="bench-meta"><span>Sabik (warm cache)</span><span>2.69 ms</span></div>
+              <div class="bench-track"><div class="bench-bar-fill sabik" data-width="1.6"></div></div>
             </div>
           </div>
 
           <div class="bench-card">
             <div class="bench-card-top">
               <span class="bench-name"><code>struct_loop</code> · <code>interface Point</code> loop</span>
-              <span class="bench-speedup">108.3x faster</span>
+              <span class="bench-speedup">177.9x faster</span>
             </div>
             <div class="bench-row">
-              <div class="bench-meta"><span>CPython 3.14.4</span><span>399.61 ms</span></div>
+              <div class="bench-meta"><span>CPython 3.14.4</span><span>402.06 ms</span></div>
               <div class="bench-track"><div class="bench-bar-fill cpython" data-width="100"></div></div>
             </div>
             <div class="bench-row">
-              <div class="bench-meta"><span>Sabik (warm cache)</span><span>3.69 ms</span></div>
-              <div class="bench-track"><div class="bench-bar-fill sabik" data-width="0.9"></div></div>
+              <div class="bench-meta"><span>Sabik (warm cache)</span><span>2.26 ms</span></div>
+              <div class="bench-track"><div class="bench-bar-fill sabik" data-width="0.6"></div></div>
             </div>
           </div>
         </div>
@@ -476,34 +480,52 @@ extern "C" int64_t pys_native_sum_sq(int64_t n, PysTrapInfo* _pys_trap) {
             </thead>
             <tbody>
               <tr>
-                <td><code>sum_sq</code> (checked <code>int64</code> loop)</td>
-                <td class="num">136.42 ms</td>
-                <td class="num">0.80 ms</td>
-                <td class="num speed-cell">170.5x</td>
+                <td><code>sum_sq</code> (checked <code>int64</code> loop, 2M)</td>
+                <td class="num">142.36 ms</td>
+                <td class="num">0.83 ms</td>
+                <td class="num speed-cell">171.5x</td>
               </tr>
               <tr>
-                <td><code>par_sum_sq</code> (<code>par_range</code> multi-thread)</td>
-                <td class="num">126.52 ms</td>
-                <td class="num">1.06 ms</td>
-                <td class="num speed-cell">119.4x</td>
+                <td><code>par_sum_sq</code> (<code>par_range</code> multi-thread, 2M)</td>
+                <td class="num">127.54 ms</td>
+                <td class="num">0.77 ms</td>
+                <td class="num speed-cell">165.6x</td>
               </tr>
               <tr>
-                <td><code>dot_f64</code> (<code>f64_array</code> O(1) buffer)</td>
-                <td class="num">184.98 ms</td>
-                <td class="num">3.08 ms</td>
-                <td class="num speed-cell">60.1x</td>
+                <td><code>dot_f64</code> (<code>f64_array</code> O(1) buffer, 2M)</td>
+                <td class="num">169.41 ms</td>
+                <td class="num">2.69 ms</td>
+                <td class="num speed-cell">63.0x</td>
               </tr>
               <tr>
-                <td><code>struct_loop</code> (<code>interface Point</code> loop)</td>
-                <td class="num">399.61 ms</td>
-                <td class="num">3.69 ms</td>
-                <td class="num speed-cell">108.3x</td>
+                <td><code>struct_loop</code> (<code>interface Point</code> loop, 2M)</td>
+                <td class="num">402.06 ms</td>
+                <td class="num">2.26 ms</td>
+                <td class="num speed-cell">177.9x</td>
+              </tr>
+              <tr>
+                <td><code>bytes_xor</code> (<code>bytes</code>/<code>bytearray</code> return, 500K)</td>
+                <td class="num">33.29 ms</td>
+                <td class="num">0.95 ms</td>
+                <td class="num speed-cell">35.0x</td>
+              </tr>
+              <tr>
+                <td><code>tuple_stats</code> (2M &rarr; 3-tuple return)</td>
+                <td class="num">140.99 ms</td>
+                <td class="num">2.45 ms</td>
+                <td class="num speed-cell">57.5x</td>
+              </tr>
+              <tr>
+                <td><code>list_comp</code> (500K even sq &rarr; <code>list[int]</code>)</td>
+                <td class="num">31.37 ms</td>
+                <td class="num">45.98 ms</td>
+                <td class="num speed-cell">0.7x</td>
               </tr>
               <tr>
                 <td><code>50k x dot_f64[64]</code> (small-call FFI)</td>
-                <td class="num">244.87 ms</td>
-                <td class="num">226.13 ms</td>
-                <td class="num speed-cell">1.1x</td>
+                <td class="num">249.62 ms</td>
+                <td class="num">207.32 ms</td>
+                <td class="num speed-cell">1.2x</td>
               </tr>
             </tbody>
           </table>
@@ -512,7 +534,7 @@ extern "C" int64_t pys_native_sum_sq(int64_t n, PysTrapInfo* _pys_trap) {
         <div class="callout reveal">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
           <div>
-            <strong>Scope of benchmarks:</strong> These timings measure CPU-bound typed numeric loops where C++20 compilation applies (benchmark host lacked <code>Python.h</code>, so the <code>ctypes.CDLL</code> fallback with the <code>array.array</code> fast-path ran; hosts with <code>Python.h</code> load the C-API <code>METH_FASTCALL</code> <code>Py_buffer</code> module directly). First-run cold compilation invokes <code>g++</code> or <code>clang++</code> in parallel per uncached region (<code>1,227 ms</code> wall time for a 4-region file in <code>benchmarks/bench_compare.py</code>). I/O-bound, database, HTTP, and dynamic Python code run at standard CPython speed (<code>1x</code>).
+            <strong>Scope of benchmarks:</strong> These timings measure CPU-bound typed numeric loops where C++20 compilation applies (benchmark host lacked <code>Python.h</code>, so the <code>ctypes.CDLL</code> fallback with the <code>array.array</code> fast-path ran; hosts with <code>Python.h</code> load the C-API <code>METH_FASTCALL</code> <code>Py_buffer</code> module directly, avoiding <code>list(...)</code> boxing overhead on <code>list_comp</code> returns where <code>ctypes</code> took <code>45.98 ms</code>). First-run cold compilation invokes <code>g++</code> or <code>clang++</code> in parallel per uncached region. I/O-bound, database, HTTP, and dynamic Python code run at standard CPython speed (<code>1x</code>).
           </div>
         </div>
       </div>

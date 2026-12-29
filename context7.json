@@ -1,0 +1,20 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "Sabik",
+  "description": "Rust-based strict-typed Python 3.12+ superset (.pys), selective C++20 hot-loop compiler with CPython parity, Linux Landlock/Seccomp sandbox, Pro LSP, and MCP server.",
+  "folders": ["docs", "examples"],
+  "excludeFolders": ["tests", "benchmarks", "scripts", "fuzz", "target", "site", "editors"],
+  "excludeFiles": ["CHANGELOG.md", "LICENSE", "CODE_OF_CONDUCT.md", "SECURITY.md", "CONTRIBUTING.md", "PLAN.md"],
+  "rules": [
+    "Sabik compiles `.pys` strict-typed Python superset files while keeping 100% compatibility with existing `.py` files, `.venv`, `uv`, and Python libraries.",
+    "Use `sabik check <file>` (or `--json` / `--format sarif`) for static type checking, `sabik run <file>` to execute, `sabik build <file>` to compile, and `sabik explain <file>` to inspect C++20 lowering tiers.",
+    "Keep `version = \"0.1.3\"` syntax features: `interface`, `type` aliases, `readonly`, `|`, `match`/`case`, `Annotated`, `ClassVar`, `InitVar`, `@override`, `@dataclass_transform`, and `object` top type.",
+    "In `.pys` hot loops, pure scalar arithmetic (`int`/`float`/`bool`), `bytes`/`bytearray`, fixed-arity scalar `tuple[...]`, `list[int]`/`list[float]` buffers (including `append` and single-generator `range` list comprehensions), and flat `struct` fields lower to C++20 with exact CPython fallback parity.",
+    "The standalone binary built with `--no-default-features` does not link `libpython`; set `SABIK_NO_CAPI=1` or `PYS_NO_CXX=1` to force ctypes or pure-Python fallback execution.",
+    "Bundled stdlib stubs cover 31 common Python modules including `json`, `math`, `os`, `pathlib`, `re`, `time`, `datetime`, `hashlib`, `sys`, `collections`, `itertools`, `functools`, `asyncio`, `logging`, `csv`, `sqlite3`, `subprocess`, `dataclasses`, `copy`, and `random`.",
+    "Configure project settings via `sabik.toml` (`[project]`, `[check]`, `[build]`, `[sandbox]`, `[lsp]`).",
+    "The MCP server (`sabik mcp`) exposes 6 tools over JSON-RPC stdio with strict path validation (no traversal or all-dot segments) and 16 MiB bounded messages.",
+    "Linux sandboxing combines Landlock, Seccomp-BPF (blocking `execve`, `execveat`, `memfd_create`, `process_vm_readv`/`writev`, `userfaultfd`, `bpf`, `unshare`, `mount`, etc.), resource limits, and Python audit hooks.",
+    "Check error codes `E001`–`E012` in `docs/error-codes.md` before proposing fixes; prefer minimal, type-safe annotations over `Any`."
+  ]
+}

@@ -51,17 +51,20 @@ In practice, Sabik does not try to replace `uv`, `PyTorch`, or `FastAPI`, nor do
 ## Benchmarks
 
 Reproducible locally with `python3 benchmarks/bench.py` after building the release binary.
-Measured on Linux `x86_64` (AVX2) against `CPython 3.14.4` (warm `.pys` cache, 2,000,000 iterations each):
+Measured on Linux `x86_64` (AVX2) against `CPython 3.14.4` (warm `.pys` cache):
 
 | Workload | CPython 3.14.4 | `sabik run` (warm cache) | Speedup |
 |---|---:|---:|---:|
-| `sum_sq` (checked `int64` loop) | `136.42 ms` | `0.80 ms` | `170.5x` |
-| `par_sum_sq` (`par_range` multi-thread) | `126.52 ms` | `1.06 ms` | `119.4x` |
-| `dot_f64` (`f64_array` buffer) | `184.98 ms` | `3.08 ms` | `60.1x` |
-| `struct_loop` (`interface Point` loop) | `399.61 ms` | `3.69 ms` | `108.3x` |
-| `50k x dot_f64[64]` (small-call FFI) | `244.87 ms` | `226.13 ms` | `1.1x` |
+| `sum_sq` (checked `int64` loop, 2M) | `142.36 ms` | `0.83 ms` | `171.5x` |
+| `par_sum_sq` (`par_range` multi-thread, 2M) | `127.54 ms` | `0.77 ms` | `165.6x` |
+| `dot_f64` (`f64_array` buffer, 2M) | `169.41 ms` | `2.69 ms` | `63.0x` |
+| `struct_loop` (`interface Point` loop, 2M) | `402.06 ms` | `2.26 ms` | `177.9x` |
+| `bytes_xor` (`bytes`/`bytearray` return, 500K) | `33.29 ms` | `0.95 ms` | `35.0x` |
+| `tuple_stats` (2M → 3-tuple return) | `140.99 ms` | `2.45 ms` | `57.5x` |
+| `list_comp` (500K even sq → `list[int]`) | `31.37 ms` | `45.98 ms` | `0.7x` |
+| `50k x dot_f64[64]` (small-call FFI) | `249.62 ms` | `207.32 ms` | `1.2x` |
 
-Note: These benchmarks measure pure CPU-bound loops where C++20 codegen applies (host lacked `Python.h`, so the `ctypes.CDLL` fallback with the `array.array` fast-path ran; hosts with `Python.h` load the C-API `METH_FASTCALL` module directly). First-run cold compilation invokes `g++`/`clang++` in parallel per uncached region (`1,227 ms` wall time for a 4-region file in `benchmarks/bench_compare.py`). For 10,000 `parse_json[User]` validations, AOT streaming takes `16.69 ms` (`--embedded`) / `23.49 ms` (default). I/O-bound, database, or dynamic Python workloads run at normal CPython speed.
+Note: These benchmarks measure pure CPU-bound loops where C++20 codegen applies (benchmark host lacked `Python.h`, so the `ctypes.CDLL` fallback with the `array.array` fast-path ran; hosts with `Python.h` load the C-API `METH_FASTCALL` module directly, avoiding `list(...)` boxing overhead on `list_comp` returns where `ctypes` took `45.98 ms`). First-run cold compilation invokes `g++`/`clang++` in parallel per uncached region. I/O-bound, database, or dynamic Python workloads run at normal CPython speed.
 
 ---
 

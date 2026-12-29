@@ -13,6 +13,13 @@
   <meta property="og:title" content="Sabik (sabik) Documentation">
   <meta property="og:description" content="Language guide, C++20 codegen rules, CLI &amp; sabik.toml reference, error cookbook E001-E012, migration guide, MCP/LSP reference, fuzzing &amp; cross-OS sandbox model.">
   <meta property="og:url" content="https://xarhang.github.io/sabik/docs/">
+  <meta property="og:image" content="https://xarhang.github.io/sabik/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Sabik (sabik) Documentation">
+  <meta name="twitter:description" content="Language guide, C++20 codegen rules, CLI &amp; sabik.toml reference, error cookbook E001-E012, migration guide, MCP/LSP reference, fuzzing &amp; cross-OS sandbox model.">
+  <meta name="twitter:image" content="https://xarhang.github.io/sabik/og-image.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap">
@@ -154,7 +161,7 @@ cargo install sabik</code></pre>
         <pre data-lang="bash" data-title="Install VS Code / Cursor extension" data-copy><code>code --install-extension sabik-vscode-0.1.3.vsix
 # Or build locally (zero dependencies):
 python3 scripts/package_vsix.py --out dist/</code></pre>
-        <p>If <code>sabik</code> is not on your shell <code>PATH</code>, set <code>"sabik.lsp.path": "/path/to/sabik"</code> in your editor settings. The extension enables syntax highlighting, live diagnostics, Quick Fix code actions, rich hover, <code>documentSymbol</code>, <code>signatureHelp</code>, <code>prepareRename</code>/<code>rename</code>, document formatting, execution-tier inlay hints, and cross-file references.</p>
+        <p>If <code>sabik</code> is not on your shell <code>PATH</code>, set <code>"sabik.lsp.path": "/path/to/sabik"</code> in your editor settings. The extension enables syntax highlighting, live diagnostics, Quick Fix code actions, rich hover, <code>documentSymbol</code>, <code>workspace/symbol</code>, <code>signatureHelp</code>, <code>prepareRename</code>/<code>rename</code>, document formatting, execution-tier inlay hints, and cross-file references.</p>
 
         <h3 id="install-init">Project Scaffolding (<code>sabik init</code>)</h3>
         <p>Bootstrap a repository in one step. <code>sabik init</code> creates <code>sabik.toml</code>, <code>.vscode/settings.json</code>, <code>.mcp.json</code> (for AI agents), and <code>AGENTS.md</code>:</p>
@@ -303,9 +310,9 @@ def read_cfg(path: str) -> str:
             <tbody>
               <tr><td><code>int</code>, <code>float</code>, <code>bool</code>, <code>None</code></td><td><code>int64_t</code>, <code>double</code>, <code>bool</code>, <code>void</code></td><td><code>PyLong_CheckExact</code> / <code>PyFloat_CheckExact</code> / <code>PyBool_Check</code></td><td>BigInt overflow traps to Python</td></tr>
               <tr><td><code>str</code> (ASCII)</td><td><code>PysStrView</code> (<code>const char*</code>, <code>len</code>)</td><td><code>ctypes</code> + <code>PyUnicode_AsUTF8AndSize</code></td><td>Non-ASCII falls back cleanly</td></tr>
-              <tr><td><code>bytes</code> / <code>bytearray</code></td><td><code>PysSliceU8</code> (<code>uint8_t*</code>, <code>len</code>)</td><td><code>Py_buffer</code> (<code>itemsize=1</code>, <code>B</code>/<code>b</code>/<code>c</code>)</td><td>Read-only mutation → <code>TypeError</code>; byte outside <code>0..255</code> → <code>ValueError</code></td></tr>
+              <tr><td><code>bytes</code> / <code>bytearray</code></td><td><code>PysSliceU8</code> (in) / <code>PysOwnedU8</code> (ret)</td><td><code>Py_buffer</code> (<code>itemsize=1</code>) + <code>PyBytes_FromStringAndSize</code></td><td>Read-only mutation → <code>TypeError</code>; byte outside <code>0..255</code> or <code>bytearray(-n)</code> → <code>ValueError</code></td></tr>
               <tr><td><code>i64_array</code> / <code>f64_array</code> / <code>memoryview</code></td><td><code>PysSliceI64</code> / <code>PysSliceF64</code></td><td><code>Py_buffer</code> (<code>itemsize=8</code>, <code>C</code>-contiguous)</td><td>Wrong format/itemsize/readonly → <code>TypeError</code>; strided → Python</td></tr>
-              <tr><td><code>list[int]</code> / <code>list[float]</code></td><td><code>PysSliceI64</code> / <code>PysSliceF64</code> + write-back</td><td><code>PyList_CheckExact</code> + exact element checks + post-call size check</td><td>Subclasses/BigInt/concurrent resize rejected safely</td></tr>
+              <tr><td><code>list[int]</code> / <code>list[float]</code></td><td><code>PysSliceI64</code>/<code>F64</code> (in) / <code>PysOwnedI64</code>/<code>F64</code> (ret)</td><td><code>PyList_CheckExact</code> + <code>PyList_New</code> (<code>append</code> &amp; <code>range</code> list comp)</td><td>Subclasses/BigInt/concurrent resize rejected safely; RAII/<code>pys_free_*</code> cleanup</td></tr>
               <tr><td>Scalar <code>interface</code> / <code>list[Interface]</code></td><td><code>PysStruct_*</code> / <code>PysSliceStruct_*</code></td><td><code>PyDict_CheckExact</code> + exact field checks + <code>PyDict_New</code></td><td><code>ctypes</code> uses positional <code>_f{idx}</code> fields</td></tr>
               <tr><td><code>tuple[T1, ..., Tn]</code> return (<code>1..=8</code> scalars)</td><td><code>PysTuple_&lt;tag&gt;</code></td><td><code>PyTuple_New</code> + <code>PyTuple_SET_ITEM</code></td><td><code>ctypes</code> unpacks <code>(_res._f0, ...)</code></td></tr>
             </tbody>
@@ -339,7 +346,7 @@ def stats(xs: list[float]) -> tuple[float, float, bool]:
           <li><strong>Integer &amp; modulo parity:</strong> Matches Python negative floor division/modulo (<code>-7 // 2 == -4</code>, <code>-7 % 2 == 1</code>), float modulo, and banker's <code>round(2.5) == 2</code>.</li>
           <li><strong>Overflow &amp; traps:</strong> <code>__builtin_*_overflow</code>, <code>abs(INT64_MIN)</code>, <code>INT64_MIN // -1</code>, out-of-range <code>int(float)</code>, and large <code>&lt;&lt;</code> trap back to Python <code>int</code>. Zero division, <code>range(..., 0)</code>, <code>int(nan)</code>, byte writes outside <code>0..255</code>, and OOB indices raise standard <code>ZeroDivisionError</code>, <code>ValueError</code>, and <code>IndexError</code>.</li>
           <li><strong>Non-re-entrant CPython boundary:</strong> Both <code>METH_FASTCALL</code> (when <code>Python.h</code> is detected; disable via <code>SABIK_NO_CAPI=1</code>) and <code>ctypes.CDLL</code> fallbacks enforce exact type checks (<code>type(x) is int</code> / <code>PyFloat_CheckExact</code> / <code>PyDict_CheckExact</code>) so custom <code>__float__</code>/<code>__gt__</code> subclasses can never mutate a borrowed list or dict during marshaling.</li>
-          <li><strong>Identifier &amp; string safety:</strong> C++20 emitter hash-mangles non-ASCII/punctuation names (<code>pys_u_&lt;hash&gt;</code>), escapes reserved prefixes, and emits fixed-width octal escapes for <code>PyDict_GetItemString</code>/<code>PyDict_SetItemString</code> (cache key <code>v15</code>). Parallel cold compilation is bounded to <code>available_parallelism().clamp(1, 8)</code> workers under <code>~/.sabik/cache/</code>.</li>
+          <li><strong>Identifier &amp; string safety:</strong> C++20 emitter hash-mangles non-ASCII/punctuation names (<code>pys_u_&lt;hash&gt;</code>), escapes reserved prefixes, and emits fixed-width octal escapes for <code>PyDict_GetItemString</code>/<code>PyDict_SetItemString</code> (cache key <code>v16</code>). Parallel cold compilation is bounded to <code>available_parallelism().clamp(1, 8)</code> workers under <code>~/.sabik/cache/</code>.</li>
         </ul>
       </section>
 
@@ -366,7 +373,7 @@ def stats(xs: list[float]) -> tuple[float, float, bool]:
               <tr><td><code>sabik add &lt;pkgs...&gt;</code></td><td>Install packages into <code>.venv</code> via <code>uv</code> or <code>pip</code> (rejects flag injection, uses <code>--</code>)</td><td>—</td></tr>
               <tr><td><code>sabik init [dir]</code></td><td>Scaffold <code>sabik.toml</code>, <code>.vscode/settings.json</code>, <code>.mcp.json</code>, <code>AGENTS.md</code></td><td><code>--force</code></td></tr>
               <tr><td><code>sabik docs</code></td><td>Print AI-readable language spec</td><td><code>--llm</code>, <code>--llm-full</code></td></tr>
-              <tr><td><code>sabik lsp</code></td><td>Incremental stdio Language Server (11 capabilities)</td><td>—</td></tr>
+              <tr><td><code>sabik lsp</code></td><td>Incremental stdio Language Server (12 capabilities)</td><td>—</td></tr>
               <tr><td><code>sabik mcp</code></td><td>Stdio JSON-RPC 2.0 MCP Server (6 tools, 16 MiB line cap)</td><td>—</td></tr>
             </tbody>
           </table>
@@ -532,7 +539,7 @@ sabik emit-py app/ --out-dir dist_py/</code></pre>
   }
 }</code></pre>
 
-        <h3 id="ai-lsp">Pro LSP Server — All 11 Capabilities (<code>sabik lsp</code>)</h3>
+        <h3 id="ai-lsp">Pro LSP Server — All 12 Capabilities (<code>sabik lsp</code>)</h3>
         <div class="table-wrap">
           <table>
             <thead><tr><th>LSP Method / Feature</th><th>Behavior</th></tr></thead>
@@ -548,12 +555,13 @@ sabik emit-py app/ --out-dir dist_py/</code></pre>
               <tr><td><code>textDocument/formatting</code></td><td>Scanner-aware idempotent formatting via <code>sabik fmt</code></td></tr>
               <tr><td><code>textDocument/inlayHint</code></td><td>Inline badges at end of <code>def</code> lines (e.g. <code>⚡ native-simd [pure]</code>, <code>🐍 python [fs_read]</code>)</td></tr>
               <tr><td><code>textDocument/references</code></td><td>Cross-file whole-word references honoring <code>includeDeclaration</code></td></tr>
+              <tr><td><code>workspace/symbol</code></td><td>Case-insensitive symbol search across open docs &amp; disk (256 files / 256 KB cap, max 100 results)</td></tr>
             </tbody>
           </table>
         </div>
 
         <h3 id="ai-skill"><code>llms.txt</code>, <code>llms-full.txt</code> &amp; Agent Skill (<code>SKILL.md</code>)</h3>
-        <p>Load compact rules via <code>sabik docs --llm</code> (&lt;5 KB / &lt;2,000 tokens) or full reference via <code>sabik docs --llm-full</code> (<a href="../llms.txt">/llms.txt</a> · <a href="../llms-full.txt">/llms-full.txt</a>). Install the portable Agent Skill for Antigravity, Claude Code, Cursor, Codex, or OpenCode:</p>
+        <p>Load compact rules via <code>sabik docs --llm</code> (&lt;5 KB / &lt;2,000 tokens), full reference via <code>sabik docs --llm-full</code> (<a href="../llms.txt">/llms.txt</a> · <a href="../llms-full.txt">/llms-full.txt</a>), or index the repo with Context7 via root <code>context7.json</code>. Install the portable Agent Skill for Antigravity, Claude Code, Cursor, Codex, or OpenCode:</p>
         <pre data-lang="bash" data-title="Add Sabik Skill to AI Agents" data-copy><code>npx skills add xarhang/sabik
 # Or copy manually:
 mkdir -p .agents/skills/sabik
@@ -569,7 +577,7 @@ curl -fsSL https://raw.githubusercontent.com/xarhang/sabik/main/skills/sabik/SKI
 # Each verified finding writes: repro.py, verify.sh, report.json</code></pre>
 
         <h3 id="fuzz-5layer">5-Layer Suite &amp; Property-Based Soundness Fuzzer</h3>
-        <p><code>tests/phase7_five_layer_fuzz.rs</code> exercises frontend/formatter idempotency, cyclic-type stack safety, dual-compiler (<code>g++</code> &amp; <code>clang++</code>) <code>ASan</code>/<code>UBSan</code>/<code>TSan</code>, <code>parse_json</code> default-vs-<code>--embedded</code> differential parity, and stateful LSP/MCP fuzzing. <code>tests/phase11_tracks123.rs</code> adds a 60-program property-based strict soundness + C++20 parity fuzzer.</p>
+        <p><code>tests/phase7_five_layer_fuzz.rs</code> exercises frontend/formatter idempotency, cyclic-type stack safety, dual-compiler (<code>g++</code> &amp; <code>clang++</code>) <code>ASan</code>/<code>UBSan</code>/<code>TSan</code>, <code>parse_json</code> default-vs-<code>--embedded</code> differential parity, and stateful LSP/MCP fuzzing. <code>tests/phase11_tracks123.rs</code> adds a 60-program property-based strict soundness + C++20 parity fuzzer, and <code>tests/phase12_tracks_abcd.rs</code> verifies real-world dogfooding fixes, C++20 owned returns/traps, and LSP <code>workspace/symbol</code>.</p>
 
         <h3 id="fuzz-libfuzzer">5 Coverage-Guided <code>cargo-fuzz</code> Targets</h3>
         <p>A standalone <code>fuzz/</code> workspace (<code>default-features = false</code>, LLVM hex-escaped <code>fuzz/sabik.dict</code>) runs nightly at <code>22:37 UTC</code> (<code>max-parallel: 1</code> Linux-only) across 5 targets: <code>fuzz_frontend_fmt</code>, <code>fuzz_codegen_cpp</code>, <code>fuzz_lsp_stateful</code>, <code>fuzz_mcp_jsonrpc</code>, and <code>fuzz_transformer_effects</code>.</p>

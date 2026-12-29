@@ -328,21 +328,35 @@ impl StubLoader {
                         stub.type_aliases.insert(n.id.to_string(), ty);
                     }
                 }
+                Stmt::AnnAssign(aa) if is_type_alias_ann(&aa.annotation) => {
+                    if let (Expr::Name(n), Some(val)) = (aa.target.as_ref(), &aa.value) {
+                        let ty = quick_resolve_type(val, &[]);
+                        sig_buf.push_str(&format!("type {}={};", n.id, ty));
+                        stub.type_aliases.insert(n.id.to_string(), ty);
+                    }
+                }
                 Stmt::Assign(a) => {
                     if a.targets.len() == 1 {
-                        if let (Expr::Name(n), Expr::Call(call)) = (&a.targets[0], a.value.as_ref())
-                        {
-                            if matches!(call.func.as_ref(), Expr::Name(fn_n) if fn_n.id.as_str() == "NewType")
-                                && call.arguments.args.len() == 2
-                            {
-                                let base = quick_resolve_type(&call.arguments.args[1], &[]);
-                                let nt = PysType::NewType(n.id.to_string(), Box::new(base));
-                                sig_buf.push_str(&format!("newtype {}={};", n.id, nt));
-                                stub.type_aliases.insert(n.id.to_string(), nt);
-                            } else if matches!(call.func.as_ref(), Expr::Name(fn_n) if fn_n.id.as_str() == "ParamSpec")
-                            {
-                                stub.type_aliases
-                                    .insert(n.id.to_string(), PysType::ParamSpec(n.id.to_string()));
+                        if let Expr::Name(n) = &a.targets[0] {
+                            if let Expr::Call(call) = a.value.as_ref() {
+                                if matches!(call.func.as_ref(), Expr::Name(fn_n) if fn_n.id.as_str() == "NewType")
+                                    && call.arguments.args.len() == 2
+                                {
+                                    let base = quick_resolve_type(&call.arguments.args[1], &[]);
+                                    let nt = PysType::NewType(n.id.to_string(), Box::new(base));
+                                    sig_buf.push_str(&format!("newtype {}={};", n.id, nt));
+                                    stub.type_aliases.insert(n.id.to_string(), nt);
+                                } else if matches!(call.func.as_ref(), Expr::Name(fn_n) if fn_n.id.as_str() == "ParamSpec")
+                                {
+                                    stub.type_aliases.insert(
+                                        n.id.to_string(),
+                                        PysType::ParamSpec(n.id.to_string()),
+                                    );
+                                }
+                            } else if is_likely_type_alias_rhs(&a.value) {
+                                let ty = quick_resolve_type(&a.value, &[]);
+                                sig_buf.push_str(&format!("type {}={};", n.id, ty));
+                                stub.type_aliases.insert(n.id.to_string(), ty);
                             }
                         }
                     }
@@ -794,13 +808,13 @@ fn quick_resolve_type(expr: &Expr, type_params: &[String]) -> PysType {
                     "TypeIs" => {
                         PysType::TypeIs(Box::new(quick_resolve_type(&s.slice, type_params)))
                     }
-                    "list" | "List" => {
+                    "list" | "List" | "Sequence" | "MutableSequence" => {
                         PysType::List(Box::new(quick_resolve_type(&s.slice, type_params)))
                     }
-                    "set" | "Set" => {
+                    "set" | "Set" | "frozenset" | "FrozenSet" | "AbstractSet" | "MutableSet" => {
                         PysType::Set(Box::new(quick_resolve_type(&s.slice, type_params)))
                     }
-                    "dict" | "Dict" => {
+                    "dict" | "Dict" | "Mapping" | "MutableMapping" => {
                         if let Expr::Tuple(t) = s.slice.as_ref() {
                             if t.elts.len() == 2 {
                                 return PysType::Dict(
@@ -871,4 +885,81 @@ fn unwrap_required_not_required(
         }
     }
     (quick_resolve_type(ann, type_params), default_has_default)
+}
+
+fn is_type_alias_ann(ann: &Expr) -> bool {
+    match ann {
+        Expr::Name(n) => n.id.as_str() == "TypeAlias",
+        Expr::Attribute(a) => a.attr.as_str() == "TypeAlias",
+        _ => false,
+    }
+}
+
+fn is_likely_type_alias_rhs(expr: &Expr) -> bool {
+    match expr {
+        Expr::Subscript(s) => match s.value.as_ref() {
+            Expr::Name(n) => matches!(
+                n.id.as_str(),
+                "Union"
+                    | "Optional"
+                    | "Callable"
+                    | "Literal"
+                    | "list"
+                    | "List"
+                    | "dict"
+                    | "Dict"
+                    | "set"
+                    | "Set"
+                    | "frozenset"
+                    | "FrozenSet"
+                    | "tuple"
+                    | "Tuple"
+                    | "Sequence"
+                    | "MutableSequence"
+                    | "Mapping"
+                    | "MutableMapping"
+                    | "Iterable"
+                    | "Iterator"
+                    | "Generator"
+                    | "Awaitable"
+                    | "Type"
+                    | "type"
+                    | "Annotated"
+            ),
+            Expr::Attribute(a) => matches!(
+                a.attr.as_str(),
+                "Union" | "Optional" | "Callable" | "Literal" | "Sequence" | "Mapping" | "Iterable"
+            ),
+            _ => false,
+        },
+        Expr::BinOp(b) if b.op == ruff_python_ast::Operator::BitOr => {
+            let is_type_atom = |e: &Expr| -> bool {
+                match e {
+                    Expr::NoneLiteral(_) => true,
+                    Expr::Name(n) => {
+                        let s = n.id.as_str();
+                        matches!(
+                            s,
+                            "int"
+                                | "float"
+                                | "bool"
+                                | "str"
+                                | "bytes"
+                                | "bytearray"
+                                | "object"
+                                | "Any"
+                                | "None"
+                        ) || s.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                    }
+                    Expr::Subscript(_) => is_likely_type_alias_rhs(e),
+                    Expr::BinOp(inner) if inner.op == ruff_python_ast::Operator::BitOr => {
+                        is_likely_type_alias_rhs(e)
+                    }
+                    _ => false,
+                }
+            };
+            is_type_atom(&b.left) && is_type_atom(&b.right)
+        }
+        _ => false,
+    }
 }

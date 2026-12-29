@@ -481,6 +481,39 @@ function startLsp(context) {
             )
         );
       },
+    }),
+    vscode.languages.registerWorkspaceSymbolProvider({
+      async provideWorkspaceSymbols(query) {
+        const res = await sendRequest("workspace/symbol", {
+          query: query || "",
+        });
+        if (!Array.isArray(res)) {
+          return [];
+        }
+        return res.map(
+          (sym) =>
+            new vscode.SymbolInformation(
+              sym.name || "",
+              sym.kind === 5
+                ? vscode.SymbolKind.Class
+                : sym.kind === 6
+                ? vscode.SymbolKind.Method
+                : sym.kind === 13
+                ? vscode.SymbolKind.Variable
+                : vscode.SymbolKind.Function,
+              sym.containerName || "",
+              new vscode.Location(
+                vscode.Uri.parse(sym.location.uri),
+                new vscode.Range(
+                  sym.location.range.start.line,
+                  sym.location.range.start.character,
+                  sym.location.range.end.line,
+                  sym.location.range.end.character
+                )
+              )
+            )
+        );
+      },
     })
   );
 }

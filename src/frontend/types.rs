@@ -304,6 +304,7 @@ impl PysType {
     pub fn is_assignable_to(&self, expected: &PysType) -> bool {
         if matches!(self, PysType::Any | PysType::Unknown | PysType::Never)
             || matches!(expected, PysType::Any | PysType::Unknown)
+            || matches!(expected, PysType::Class(c) if c == "object")
         {
             return true;
         }
@@ -402,7 +403,7 @@ impl PysType {
             (PysType::AsyncIterable(a), PysType::AsyncIterable(b)) => a.is_assignable_to(b),
             (PysType::NewType(a, _), PysType::NewType(b, _)) => a == b,
             (PysType::NewType(_, base), other) => base.is_assignable_to(other),
-            (PysType::Class(a), PysType::Class(b)) => a == b || b == "object",
+            (PysType::Class(a), PysType::Class(b)) => a == b || b == "object" || b == "type",
             _ => false,
         }
     }
@@ -521,6 +522,9 @@ impl TypeEnv {
         let mut root = HashMap::new();
         // Auto-prelude builtins & typing constructs
         for builtin_fn in [
+            "object",
+            "NotImplemented",
+            "Ellipsis",
             "print",
             "len",
             "range",
@@ -534,17 +538,24 @@ impl TypeEnv {
             "round",
             "int",
             "float",
+            "complex",
             "str",
             "bool",
             "bytes",
             "bytearray",
             "memoryview",
+            "slice",
+            "frozenset",
             "list",
             "dict",
             "set",
             "tuple",
             "isinstance",
+            "issubclass",
             "type",
+            "property",
+            "classmethod",
+            "staticmethod",
             "sorted",
             "reversed",
             "any",
@@ -554,6 +565,7 @@ impl TypeEnv {
             "open",
             "input",
             "repr",
+            "ascii",
             "id",
             "hash",
             "ord",
@@ -566,6 +578,7 @@ impl TypeEnv {
             "hasattr",
             "getattr",
             "setattr",
+            "delattr",
             "callable",
             "iter",
             "next",
@@ -577,19 +590,41 @@ impl TypeEnv {
             "format",
             "eval",
             "exec",
+            "compile",
             "ValueError",
             "TypeError",
             "KeyError",
             "IndexError",
             "RuntimeError",
             "Exception",
+            "BaseException",
+            "ExceptionGroup",
+            "BaseExceptionGroup",
             "ZeroDivisionError",
+            "ArithmeticError",
+            "OverflowError",
+            "LookupError",
             "PermissionError",
             "FileNotFoundError",
+            "OSError",
+            "IOError",
+            "ImportError",
+            "ModuleNotFoundError",
             "AssertionError",
             "StopIteration",
+            "StopAsyncIteration",
             "AttributeError",
             "NotImplementedError",
+            "NameError",
+            "UnboundLocalError",
+            "SyntaxError",
+            "UnicodeError",
+            "UnicodeDecodeError",
+            "UnicodeEncodeError",
+            "MemoryError",
+            "SystemExit",
+            "KeyboardInterrupt",
+            "GeneratorExit",
             "Any",
             "Optional",
             "Union",
@@ -597,6 +632,8 @@ impl TypeEnv {
             "Final",
             "TypedDict",
             "Literal",
+            "LiteralString",
+            "NoReturn",
             "Protocol",
             "Generic",
             "TypeVar",
@@ -607,6 +644,8 @@ impl TypeEnv {
             "Self",
             "TypeGuard",
             "TypeIs",
+            "TypeAlias",
+            "TypeAliasType",
             "overload",
             "NewType",
             "Enum",
@@ -619,6 +658,32 @@ impl TypeEnv {
             "Generator",
             "Iterable",
             "Iterator",
+            "Sequence",
+            "MutableSequence",
+            "Mapping",
+            "MutableMapping",
+            "AbstractSet",
+            "MutableSet",
+            "FrozenSet",
+            "Collection",
+            "Container",
+            "Hashable",
+            "Sized",
+            "Reversible",
+            "SupportsInt",
+            "SupportsFloat",
+            "SupportsBytes",
+            "SupportsAbs",
+            "SupportsIndex",
+            "TextIO",
+            "BinaryIO",
+            "IO",
+            "Pattern",
+            "Match",
+            "cast",
+            "assert_type",
+            "reveal_type",
+            "TYPE_CHECKING",
             "TypeVarTuple",
             "Unpack",
             "Annotated",
@@ -829,6 +894,14 @@ impl TypeEnv {
     pub fn pop_scope(&mut self) {
         if self.scopes.len() > 1 {
             self.scopes.pop();
+        }
+    }
+
+    pub fn pop_scope_returning(&mut self) -> HashMap<String, VarBinding> {
+        if self.scopes.len() > 1 {
+            self.scopes.pop().unwrap_or_default()
+        } else {
+            HashMap::new()
         }
     }
 

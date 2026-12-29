@@ -51,6 +51,27 @@ fn pys_to_native_type(ty: &PysType) -> Option<NativeType> {
     }
 }
 
+fn pys_to_native_ret_type(ty: &PysType) -> Option<NativeType> {
+    match ty {
+        PysType::Bytes => Some(NativeType::VecU8),
+        PysType::List(inner) => match inner.as_ref() {
+            PysType::Int => Some(NativeType::VecI64),
+            PysType::Float => Some(NativeType::VecF64),
+            _ => None,
+        },
+        other => pys_to_native_type(other),
+    }
+}
+
+fn c_return_type_name(ty: &NativeType) -> String {
+    match ty {
+        NativeType::VecI64 => "PysOwnedI64".to_string(),
+        NativeType::VecF64 => "PysOwnedF64".to_string(),
+        NativeType::VecU8 => "PysOwnedU8".to_string(),
+        other => c_type_name(other),
+    }
+}
+
 fn c_type_name(ty: &NativeType) -> String {
     match ty {
         NativeType::I64 => "int64_t".to_string(),
@@ -61,6 +82,9 @@ fn c_type_name(ty: &NativeType) -> String {
         NativeType::SliceU8 => "PysSliceU8".to_string(),
         NativeType::SliceI64 | NativeType::ListI64 => "PysSliceI64".to_string(),
         NativeType::SliceF64 | NativeType::ListF64 => "PysSliceF64".to_string(),
+        NativeType::VecI64 => "std::vector<int64_t>".to_string(),
+        NativeType::VecF64 => "std::vector<double>".to_string(),
+        NativeType::VecU8 => "std::vector<uint8_t>".to_string(),
         NativeType::Tuple(elems) => format!("PysTuple_{}", tuple_c_tag(elems)),
         NativeType::Struct(s) | NativeType::StructVal(s) => {
             format!("PysStruct_{}", cpp_ident(&s.name))
@@ -503,7 +527,7 @@ pub fn generate_cpp_regions(
                 break;
             }
         }
-        let Some(ret_ty) = pys_to_native_type(&hf.sig.return_type) else {
+        let Some(ret_ty) = pys_to_native_ret_type(&hf.sig.return_type) else {
             continue;
         };
         let mut tuples: BTreeMap<String, Vec<NativeType>> = BTreeMap::new();
@@ -691,13 +715,16 @@ pub fn generate_cpp_regions(
 
         cpp.push_str(&format!(
             "\nextern \"C\" {} {}({}) {{\n",
-            c_type_name(&ret_ty),
+            c_return_type_name(&ret_ty),
             c_symbol,
             c_params.join(", ")
         ));
         cpp.push_str(&body_code);
         if ret_ty != NativeType::Void {
-            cpp.push_str(&format!("    return {}{{}};\n", c_type_name(&ret_ty)));
+            cpp.push_str(&format!(
+                "    return {}{{}};\n",
+                c_return_type_name(&ret_ty)
+            ));
         }
         cpp.push_str("}\n");
 
@@ -722,6 +749,9 @@ pub fn generate_cpp_regions(
                 | NativeType::F64
                 | NativeType::Bool
                 | NativeType::Void
+                | NativeType::VecI64
+                | NativeType::VecF64
+                | NativeType::VecU8
                 | NativeType::Tuple(_)
                 | NativeType::Struct(_)
                 | NativeType::StructVal(_)
@@ -878,6 +908,35 @@ impl<'a> FnCppEmitter<'a> {
                 if matches!(e.value.as_ref(), Expr::StringLiteral(_)) {
                     return;
                 }
+                // `out.append(val)` on local `std::vector<int64_t>` / `std::vector<double>`
+                if let Expr::Call(c) = e.value.as_ref() {
+                    if let Expr::Attribute(attr) = c.func.as_ref() {
+                        if attr.attr.as_str() == "append" && c.arguments.args.len() == 1 {
+                            if let Expr::Name(vec_n) = attr.value.as_ref() {
+                                if let Some(vt) = self.vars.get(vec_n.id.as_str()).cloned() {
+                                    if matches!(vt, NativeType::VecI64 | NativeType::VecF64) {
+                                        let Some((ac, _)) = self.emit_expr(&c.arguments.args[0])
+                                        else {
+                                            self.ok = false;
+                                            return;
+                                        };
+                                        let elem_ct = if vt == NativeType::VecF64 {
+                                            "double"
+                                        } else {
+                                            "int64_t"
+                                        };
+                                        let vc = cpp_ident(vec_n.id.as_str());
+                                        out.push_str(&format!(
+                                            "{pad}{{\n{pad}    auto _ap_v = ({ac});\n{pad}    if ({tv}->status != PYS_OK) {}\n{pad}    {vc}.push_back(static_cast<{elem_ct}>(_ap_v));\n{pad}}}\n",
+                                            self.trap_ret()
+                                        ));
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 let Some((code, _)) = self.emit_expr(&e.value) else {
                     self.ok = false;
                     return;
@@ -886,6 +945,45 @@ impl<'a> FnCppEmitter<'a> {
             }
             Stmt::Return(r) => {
                 if let Some(v) = &r.value {
+                    if matches!(
+                        self.ret_ty,
+                        NativeType::VecI64 | NativeType::VecF64 | NativeType::VecU8
+                    ) {
+                        let Some((code, vt)) = self.emit_expr(v) else {
+                            self.ok = false;
+                            return;
+                        };
+                        let (owned_ty, elem_ct, compatible) = match &self.ret_ty {
+                            NativeType::VecI64 => {
+                                ("PysOwnedI64", "int64_t", vt == NativeType::VecI64)
+                            }
+                            NativeType::VecF64 => {
+                                ("PysOwnedF64", "double", vt == NativeType::VecF64)
+                            }
+                            NativeType::VecU8 => (
+                                "PysOwnedU8",
+                                "uint8_t",
+                                matches!(vt, NativeType::VecU8 | NativeType::SliceU8),
+                            ),
+                            _ => unreachable!(),
+                        };
+                        if !compatible {
+                            self.ok = false;
+                            return;
+                        }
+                        if matches!(vt, NativeType::SliceU8) {
+                            out.push_str(&format!(
+                                "{pad}{{\n{pad}    auto _rs = ({code});\n{pad}    if ({tv}->status != PYS_OK) {}\n{pad}    if (_rs.len == 0 || _rs.data == nullptr) return {owned_ty}{{nullptr, 0}};\n{pad}    {elem_ct}* _op = new {elem_ct}[_rs.len];\n{pad}    std::memcpy(_op, _rs.data, _rs.len * sizeof({elem_ct}));\n{pad}    return {owned_ty}{{_op, _rs.len}};\n{pad}}}\n",
+                                self.trap_ret()
+                            ));
+                        } else {
+                            out.push_str(&format!(
+                                "{pad}{{\n{pad}    auto _rv = ({code});\n{pad}    if ({tv}->status != PYS_OK) {}\n{pad}    if (_rv.empty()) return {owned_ty}{{nullptr, 0}};\n{pad}    {elem_ct}* _op = new {elem_ct}[_rv.size()];\n{pad}    std::memcpy(_op, _rv.data(), _rv.size() * sizeof({elem_ct}));\n{pad}    return {owned_ty}{{_op, _rv.size()}};\n{pad}}}\n",
+                                self.trap_ret()
+                            ));
+                        }
+                        return;
+                    }
                     if let (NativeType::Tuple(ref elems), Expr::Tuple(tup)) =
                         (self.ret_ty.clone(), v.as_ref())
                     {
@@ -966,19 +1064,40 @@ impl<'a> FnCppEmitter<'a> {
                             };
                             let (line, col) = self.pos(s.range());
                             let arr_name = cpp_ident(arr.id.as_str());
+                            let arr_ty = self.vars.get(arr.id.as_str()).cloned();
+                            let is_vec = matches!(
+                                arr_ty,
+                                Some(NativeType::VecI64 | NativeType::VecF64 | NativeType::VecU8)
+                            );
                             let is_u8 =
-                                self.vars.get(arr.id.as_str()) == Some(&NativeType::SliceU8);
+                                matches!(arr_ty, Some(NativeType::SliceU8 | NativeType::VecU8));
+                            let len_expr = if is_vec {
+                                format!("{arr_name}.size()")
+                            } else {
+                                format!("{arr_name}.len")
+                            };
+                            let null_guard = if is_vec {
+                                String::new()
+                            } else {
+                                format!(
+                                    "{pad}    if ({arr_name}.data == nullptr) {{ pys_set_trap({tv}, PYS_TRAP_INDEX_OOB, {line}, {col}); {} }}\n",
+                                    self.trap_ret()
+                                )
+                            };
+                            let elem_access = if is_vec {
+                                format!("{arr_name}[_idx]")
+                            } else {
+                                format!("{arr_name}.data[_idx]")
+                            };
                             if is_u8 {
                                 out.push_str(&format!(
-                                    "{pad}{{\n{pad}    if ({arr_name}.data == nullptr) {{ pys_set_trap({tv}, PYS_TRAP_INDEX_OOB, {line}, {col}); {} }}\n{pad}    size_t _idx = pys_bounds_idx({idx_code}, {arr_name}.len, {tv}, {line}, {col});\n{pad}    if ({tv}->status != PYS_OK) {}\n{pad}    int64_t _bv = static_cast<int64_t>({val_code});\n{pad}    if (_bv < 0 || _bv > 255) {{ pys_set_trap({tv}, PYS_TRAP_VALUE_ERR, {line}, {col}); {} }}\n{pad}    {arr_name}.data[_idx] = static_cast<uint8_t>(_bv);\n{pad}}}\n",
-                                    self.trap_ret(),
+                                    "{pad}{{\n{null_guard}{pad}    size_t _idx = pys_bounds_idx({idx_code}, {len_expr}, {tv}, {line}, {col});\n{pad}    if ({tv}->status != PYS_OK) {}\n{pad}    int64_t _bv = static_cast<int64_t>({val_code});\n{pad}    if (_bv < 0 || _bv > 255) {{ pys_set_trap({tv}, PYS_TRAP_VALUE_ERR, {line}, {col}); {} }}\n{pad}    {elem_access} = static_cast<uint8_t>(_bv);\n{pad}}}\n",
                                     self.trap_ret(),
                                     self.trap_ret()
                                 ));
                             } else {
                                 out.push_str(&format!(
-                                    "{pad}{{\n{pad}    if ({arr_name}.data == nullptr) {{ pys_set_trap({tv}, PYS_TRAP_INDEX_OOB, {line}, {col}); {} }}\n{pad}    size_t _idx = pys_bounds_idx({idx_code}, {arr_name}.len, {tv}, {line}, {col});\n{pad}    if ({tv}->status != PYS_OK) {}\n{pad}    {arr_name}.data[_idx] = ({val_code});\n{pad}}}\n",
-                                    self.trap_ret(),
+                                    "{pad}{{\n{null_guard}{pad}    size_t _idx = pys_bounds_idx({idx_code}, {len_expr}, {tv}, {line}, {col});\n{pad}    if ({tv}->status != PYS_OK) {}\n{pad}    {elem_access} = ({val_code});\n{pad}}}\n",
                                     self.trap_ret()
                                 ));
                             }
@@ -996,6 +1115,32 @@ impl<'a> FnCppEmitter<'a> {
                     self.ok = false;
                     return;
                 };
+                // Empty typed list literal: `out: list[int] = []` / `out: list[float] = []`
+                if let (Expr::Name(n), Expr::List(lst)) = (aa.target.as_ref(), val.as_ref()) {
+                    if lst.elts.is_empty() {
+                        if let Expr::Subscript(sub) = aa.annotation.as_ref() {
+                            if let Expr::Name(base) = sub.value.as_ref() {
+                                if matches!(base.id.as_str(), "list" | "List") {
+                                    if let Expr::Name(elem) = sub.slice.as_ref() {
+                                        let vty = match elem.id.as_str() {
+                                            "int" => Some(NativeType::VecI64),
+                                            "float" => Some(NativeType::VecF64),
+                                            _ => None,
+                                        };
+                                        if let Some(vt) = vty {
+                                            let name = n.id.to_string();
+                                            let cname = cpp_ident(&name);
+                                            let ct = c_type_name(&vt);
+                                            self.vars.insert(name, vt);
+                                            out.push_str(&format!("{pad}{ct} {cname}{{}};\n"));
+                                            return;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 let Some((val_code, val_ty)) = self.emit_expr(val) else {
                     self.ok = false;
                     return;
@@ -1107,10 +1252,14 @@ impl<'a> FnCppEmitter<'a> {
                         return;
                     };
                     let elem_ty = match arr_ty {
-                        NativeType::SliceU8 | NativeType::SliceI64 | NativeType::ListI64 => {
-                            NativeType::I64
+                        NativeType::SliceU8
+                        | NativeType::VecU8
+                        | NativeType::SliceI64
+                        | NativeType::ListI64
+                        | NativeType::VecI64 => NativeType::I64,
+                        NativeType::SliceF64 | NativeType::ListF64 | NativeType::VecF64 => {
+                            NativeType::F64
                         }
-                        NativeType::SliceF64 | NativeType::ListF64 => NativeType::F64,
                         NativeType::SliceStruct(ref sh) => NativeType::StructVal(sh.clone()),
                         _ => {
                             self.ok = false;
@@ -1121,8 +1270,21 @@ impl<'a> FnCppEmitter<'a> {
                     let vname = cpp_ident(&raw_vname);
                     let elem_ct = c_type_name(&elem_ty);
                     let arr_ct = c_type_name(&arr_ty);
+                    let is_vec = matches!(
+                        arr_ty,
+                        NativeType::VecI64 | NativeType::VecF64 | NativeType::VecU8
+                    );
+                    let len_expr = if is_vec {
+                        format!("_iter_{vname}.size()")
+                    } else {
+                        format!("_iter_{vname}.len")
+                    };
                     let cast_elem = if arr_ty == NativeType::SliceU8 {
                         format!("static_cast<int64_t>(_iter_{vname}.data[_ii_{vname}])")
+                    } else if arr_ty == NativeType::VecU8 {
+                        format!("static_cast<int64_t>(_iter_{vname}[_ii_{vname}])")
+                    } else if is_vec {
+                        format!("_iter_{vname}[_ii_{vname}]")
                     } else {
                         format!("_iter_{vname}.data[_ii_{vname}]")
                     };
@@ -1133,7 +1295,7 @@ impl<'a> FnCppEmitter<'a> {
                         "{pad}    {arr_ct} _iter_{vname} = ({arr_code});\n"
                     ));
                     out.push_str(&format!(
-                        "{pad}    for (size_t _ii_{vname} = 0; _ii_{vname} < _iter_{vname}.len; ++_ii_{vname}) {{\n"
+                        "{pad}    for (size_t _ii_{vname} = 0; _ii_{vname} < {len_expr}; ++_ii_{vname}) {{\n"
                     ));
                     out.push_str(&format!("{pad}        {elem_ct} {vname} = {cast_elem};\n"));
                     self.loop_depth += 1;
@@ -1589,6 +1751,80 @@ impl<'a> FnCppEmitter<'a> {
                 body.push_str("return true; }()");
                 Some((body, NativeType::Bool))
             }
+            Expr::ListComp(lc) => {
+                if lc.generators.len() != 1 {
+                    return None;
+                }
+                let gen = &lc.generators[0];
+                let Expr::Name(iter_var) = &gen.target else {
+                    return None;
+                };
+                let Expr::Call(call) = &gen.iter else {
+                    return None;
+                };
+                let Expr::Name(fn_n) = call.func.as_ref() else {
+                    return None;
+                };
+                if fn_n.id.as_str() != "range" {
+                    return None;
+                }
+                let (st_c, sp_c, step_c) = match call.arguments.args.len() {
+                    1 => (
+                        "int64_t(0)".to_string(),
+                        self.emit_expr(&call.arguments.args[0])?.0,
+                        "int64_t(1)".to_string(),
+                    ),
+                    2 => (
+                        self.emit_expr(&call.arguments.args[0])?.0,
+                        self.emit_expr(&call.arguments.args[1])?.0,
+                        "int64_t(1)".to_string(),
+                    ),
+                    3 => (
+                        self.emit_expr(&call.arguments.args[0])?.0,
+                        self.emit_expr(&call.arguments.args[1])?.0,
+                        self.emit_expr(&call.arguments.args[2])?.0,
+                    ),
+                    _ => return None,
+                };
+                let raw_vname = iter_var.id.to_string();
+                let vname = cpp_ident(&raw_vname);
+                let prev_trap = self.trap_var;
+                let saved_vars = self.vars.clone();
+                self.vars.insert(raw_vname, NativeType::I64);
+                let mut cond_parts = Vec::with_capacity(gen.ifs.len());
+                for cond_expr in &gen.ifs {
+                    let Some((cc, _)) = self.emit_expr(cond_expr) else {
+                        self.vars = saved_vars;
+                        self.trap_var = prev_trap;
+                        return None;
+                    };
+                    cond_parts.push(format!("({cc})"));
+                }
+                let elt_res = self.emit_expr(&lc.elt);
+                self.vars = saved_vars;
+                self.trap_var = prev_trap;
+                let (elt_c, elt_ty) = elt_res?;
+                let (vec_ty, elem_ct) = match elt_ty {
+                    NativeType::F64 => (NativeType::VecF64, "double"),
+                    NativeType::I64 | NativeType::Bool => (NativeType::VecI64, "int64_t"),
+                    _ => return None,
+                };
+                let (line, col) = self.pos(lc.range());
+                let body_push = if cond_parts.is_empty() {
+                    format!(
+                        "auto _ev = ({elt_c}); if ({tv}->status != PYS_OK) return _out; _out.push_back(static_cast<{elem_ct}>(_ev));"
+                    )
+                } else {
+                    let cstr = cond_parts.join(" && ");
+                    format!(
+                        "bool _cf = ({cstr}); if ({tv}->status != PYS_OK) return _out; if (_cf) {{ auto _ev = ({elt_c}); if ({tv}->status != PYS_OK) return _out; _out.push_back(static_cast<{elem_ct}>(_ev)); }}"
+                    )
+                };
+                let lambda = format!(
+                    "[&]() -> std::vector<{elem_ct}> {{ std::vector<{elem_ct}> _out; int64_t _st = ({st_c}); int64_t _sp = ({sp_c}); int64_t _step = ({step_c}); if ({tv}->status != PYS_OK) return _out; if (_step == 0) {{ pys_set_trap({tv}, PYS_TRAP_VALUE_ERR, {line}, {col}); return _out; }} if (_step > 0) {{ for (int64_t {vname} = _st; {vname} < _sp; ) {{ {body_push} int64_t _nx = 0; if (__builtin_add_overflow({vname}, _step, &_nx)) break; {vname} = _nx; }} }} else {{ for (int64_t {vname} = _st; {vname} > _sp; ) {{ {body_push} int64_t _nx = 0; if (__builtin_add_overflow({vname}, _step, &_nx)) break; {vname} = _nx; }} }} return _out; }}()"
+                );
+                Some((lambda, vec_ty))
+            }
             Expr::Subscript(s) => {
                 let (vc, vt) = self.emit_expr(&s.value)?;
                 match vt {
@@ -1597,6 +1833,27 @@ impl<'a> FnCppEmitter<'a> {
                         Some((
                             format!("static_cast<int64_t>(pys_load_elem({vc}.data, {vc}.len, ({ic}), {tv}, {line}, {col}))"),
                             NativeType::I64,
+                        ))
+                    }
+                    NativeType::VecU8 => {
+                        let (ic, _) = self.emit_expr(&s.slice)?;
+                        Some((
+                            format!("static_cast<int64_t>(pys_load_elem({vc}.data(), {vc}.size(), ({ic}), {tv}, {line}, {col}))"),
+                            NativeType::I64,
+                        ))
+                    }
+                    NativeType::VecI64 => {
+                        let (ic, _) = self.emit_expr(&s.slice)?;
+                        Some((
+                            format!("pys_load_elem({vc}.data(), {vc}.size(), ({ic}), {tv}, {line}, {col})"),
+                            NativeType::I64,
+                        ))
+                    }
+                    NativeType::VecF64 => {
+                        let (ic, _) = self.emit_expr(&s.slice)?;
+                        Some((
+                            format!("pys_load_elem({vc}.data(), {vc}.size(), ({ic}), {tv}, {line}, {col})"),
+                            NativeType::F64,
                         ))
                     }
                     NativeType::SliceI64 | NativeType::ListI64 => {
@@ -1873,8 +2130,36 @@ impl<'a> FnCppEmitter<'a> {
                                 | NativeType::SliceStruct(_)
                         ) {
                             Some((format!("static_cast<int64_t>({ac}.len)"), NativeType::I64))
+                        } else if matches!(
+                            at,
+                            NativeType::VecI64 | NativeType::VecF64 | NativeType::VecU8
+                        ) {
+                            Some((
+                                format!("static_cast<int64_t>({ac}.size())"),
+                                NativeType::I64,
+                            ))
                         } else {
                             None
+                        }
+                    }
+                    "bytearray" if c.arguments.args.len() == 1 => {
+                        let (nc, _) = self.emit_expr(&c.arguments.args[0])?;
+                        let lambda = format!(
+                            "[&]() -> std::vector<uint8_t> {{ int64_t _n = static_cast<int64_t>({nc}); if ({tv}->status != PYS_OK) return {{}}; if (_n < 0) {{ pys_set_trap({tv}, PYS_TRAP_VALUE_ERR, {line}, {col}); return {{}}; }} if (_n > 1073741824LL) {{ pys_set_trap({tv}, PYS_TRAP_OVERFLOW, {line}, {col}); return {{}}; }} return std::vector<uint8_t>(static_cast<size_t>(_n), 0); }}()"
+                        );
+                        Some((lambda, NativeType::VecU8))
+                    }
+                    "bytes" if c.arguments.args.len() == 1 => {
+                        let (bc, bt) = self.emit_expr(&c.arguments.args[0])?;
+                        match bt {
+                            NativeType::VecU8 => Some((bc, NativeType::VecU8)),
+                            NativeType::SliceU8 => {
+                                let lambda = format!(
+                                    "[&]() -> std::vector<uint8_t> {{ auto _bs = ({bc}); if (_bs.data == nullptr || _bs.len == 0) return {{}}; return std::vector<uint8_t>(_bs.data, _bs.data + _bs.len); }}()"
+                                );
+                                Some((lambda, NativeType::VecU8))
+                            }
+                            _ => None,
                         }
                     }
                     "abs" if c.arguments.args.len() == 1 => {
@@ -2064,6 +2349,10 @@ fn emit_cpython_fastcall_shim(
             NativeType::SliceU8 | NativeType::SliceI64 | NativeType::SliceF64
         )
     });
+    let has_owned = matches!(
+        ret_ty,
+        NativeType::VecI64 | NativeType::VecF64 | NativeType::VecU8
+    );
     let args_param = if params.is_empty() {
         "PyObject* const* /*args*/"
     } else {
@@ -2071,6 +2360,22 @@ fn emit_cpython_fastcall_shim(
     };
     let mut s = String::new();
     s.push_str("\n#ifdef SABIK_HAS_PYTHON_H\n");
+    if has_owned {
+        let (owned_ty, free_fn) = match ret_ty {
+            NativeType::VecI64 => ("PysOwnedI64", "pys_free_i64"),
+            NativeType::VecF64 => ("PysOwnedF64", "pys_free_f64"),
+            NativeType::VecU8 => ("PysOwnedU8", "pys_free_u8"),
+            _ => unreachable!(),
+        };
+        s.push_str(&format!(
+            r#"
+struct _SabikOwnedGuard_{c_symbol} {{
+    {owned_ty} val{{nullptr, 0}};
+    ~_SabikOwnedGuard_{c_symbol}() {{ if (val.data != nullptr) {free_fn}(val.data); }}
+}};
+"#
+        ));
+    }
     if has_buf {
         s.push_str(&format!(
             r#"
@@ -2221,6 +2526,11 @@ static PyObject* _sabik_fc_{c_symbol}(PyObject* /*self*/, {args_param}, Py_ssize
     s.push_str("    PysTrapInfo _trap{0, 0, 0};\n");
     if *ret_ty == NativeType::Void {
         s.push_str(&format!("    {c_symbol}({});\n", call_args.join(", ")));
+    } else if has_owned {
+        s.push_str(&format!(
+            "    _SabikOwnedGuard_{c_symbol} _og;\n    _og.val = {c_symbol}({});\n    auto _res = _og.val;\n",
+            call_args.join(", ")
+        ));
     } else {
         s.push_str(&format!(
             "    auto _res = {c_symbol}({});\n",
@@ -2254,6 +2564,16 @@ static PyObject* _sabik_fc_{c_symbol}(PyObject* /*self*/, {args_param}, Py_ssize
         NativeType::F64 => s.push_str("    return PyFloat_FromDouble(_res);\n"),
         NativeType::Bool => s.push_str("    return PyBool_FromLong(_res ? 1 : 0);\n"),
         NativeType::Void => s.push_str("    Py_RETURN_NONE;\n"),
+        NativeType::VecU8 => {
+            s.push_str("    if (_res.len == 0 || _res.data == nullptr) return PyBytes_FromStringAndSize(\"\", 0);\n");
+            s.push_str("    return PyBytes_FromStringAndSize(reinterpret_cast<const char*>(_res.data), static_cast<Py_ssize_t>(_res.len));\n");
+        }
+        NativeType::VecI64 => {
+            s.push_str("    PyObject* _ol = PyList_New(static_cast<Py_ssize_t>(_res.len));\n    if (_ol == nullptr) return nullptr;\n    for (size_t _oi = 0; _oi < _res.len; ++_oi) {\n        PyObject* _ov = PyLong_FromLongLong(static_cast<long long>(_res.data[_oi]));\n        if (_ov == nullptr) { Py_DECREF(_ol); return nullptr; }\n        PyList_SET_ITEM(_ol, static_cast<Py_ssize_t>(_oi), _ov);\n    }\n    return _ol;\n");
+        }
+        NativeType::VecF64 => {
+            s.push_str("    PyObject* _ol = PyList_New(static_cast<Py_ssize_t>(_res.len));\n    if (_ol == nullptr) return nullptr;\n    for (size_t _oi = 0; _oi < _res.len; ++_oi) {\n        PyObject* _ov = PyFloat_FromDouble(_res.data[_oi]);\n        if (_ov == nullptr) { Py_DECREF(_ol); return nullptr; }\n        PyList_SET_ITEM(_ol, static_cast<Py_ssize_t>(_oi), _ov);\n    }\n    return _ol;\n");
+        }
         NativeType::Tuple(elems) => {
             s.push_str(&format!(
                 "    PyObject* _tup = PyTuple_New({});\n    if (_tup == nullptr) return nullptr;\n",

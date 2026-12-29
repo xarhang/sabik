@@ -136,15 +136,16 @@ def stats(xs: list[float]) -> tuple[float, float, bool]:
 
 Supported native types & features:
 - **Inputs:** `int`, `float`, `bool`, ASCII `str`, `bytes`/`bytearray` (`uint8_t*` zero-copy `Py_buffer`, read-only mutation `TypeError`, `0..255` `ValueError` trap), `i64_array`/`f64_array`/`memoryview` (`itemsize=8`, C-contiguous), plain `list[int]`/`list[float]` (with write-back + post-call size check), scalar `interface`, and `list[Interface]`.
-- **Returns:** `int`, `float`, `bool`, `None`, scalar `interface`, and fixed-arity scalar `tuple[...]` (`1..=8` elements of `int`/`float`/`bool`).
+- **Returns:** `int`, `float`, `bool`, `None`, `bytes` (via `bytearray(n)` / `bytes(buf)` → `PysOwnedU8`), `list[int]` / `list[float]` (via `out: list[int] = []` + `out.append(...)` or single-generator `range` list comprehension → `PysOwnedI64`/`PysOwnedF64`), scalar `interface`, and fixed-arity scalar `tuple[...]` (`1..=8` elements of `int`/`float`/`bool`).
 - **Control flow & math:** `break`/`continue`, ternary `a if c else b`, chained comparisons, direct `for x in arr:`, extended `math.*`, 2-arg `min`/`max`, nested loops, and `par_range` (`+=`, `@fast_math` float `+=`, `min`/`max`, 1D `out[i]`, 2D row-disjoint `out[i * cols + j]`).
-- **Non-re-entrant ABI (`v15`):** Exact CPython type checks (`PyLong_CheckExact`/`PyBool_Check`, `PyFloat_CheckExact`, `PyDict_CheckExact`, `PyList_CheckExact`, `PyTuple_New`) in `METH_FASTCALL` (disable with `SABIK_NO_CAPI=1`) and matching exact checks in `ctypes.CDLL` fallback.
+- **Non-re-entrant ABI (`v16`):** Exact CPython type checks (`PyLong_CheckExact`/`PyBool_Check`, `PyFloat_CheckExact`, `PyDict_CheckExact`, `PyList_CheckExact`, `PyTuple_New`) in `METH_FASTCALL` (disable with `SABIK_NO_CAPI=1`), RAII `_SabikOwnedGuard_*` cleanup for owned returns (`PyBytes_FromStringAndSize` / `PyList_New`), and matching `ctypes.CDLL` fallback with `try ... finally: pys_free_*`.
 
 ---
 
 ## 7. Everyday Python Classes, Contexts & Pro LSP
 
+- Real-world Python compatibility includes `object` top-type assignability, PEP 484 `TypeAlias` & implicit module-level aliases, function-scoped `if`/`elif`/`else` branch variable hoisting, dunder binary operators (`__add__`/`__radd__`, etc.), `Union` with `Any`, and `frozenset`/`ExceptionGroup`/`NotImplemented` builtins.
 - Classes support `@property`, `@classmethod`, `@staticmethod`, return-type checking on methods, and variadic `*args: T` / `**kwargs: V`.
 - Comprehensions (`list`, `dict`, `set`) and generator expressions preserve element types.
 - `with expr as x:` infers `x` from `__enter__` (plus `TextIO`/`BinaryIO` for `open(...)`), and `try ... except (A, B) as e:` types `e` as `A | B`.
-- `sabik lsp` provides 11 capabilities: incremental diagnostics, rich `hover`, `codeAction` (`FixPatch`), local/cross-file `definition`, `completion`, `documentSymbol`, `signatureHelp`, UTF-16-safe `prepareRename`/`rename`, `formatting` (`sabik fmt`), `inlayHint` (tier + effects badges), and cross-file `references`.
+- `sabik lsp` provides 12 capabilities: incremental diagnostics, rich `hover`, `codeAction` (`FixPatch`), local/cross-file `definition`, `completion`, `documentSymbol`, `workspace/symbol`, `signatureHelp`, UTF-16-safe `prepareRename`/`rename`, `formatting` (`sabik fmt`), `inlayHint` (tier + effects badges), and cross-file `references`.

@@ -108,55 +108,81 @@ impl<'a> TypeChecker<'a> {
                         );
                     }
                 }
-                Stmt::Assign(a) => {
-                    if let Expr::Call(call) = a.value.as_ref() {
-                        if a.targets.len() == 1 {
-                            if let Expr::Name(lhs_name) = &a.targets[0] {
-                                if matches!(call.func.as_ref(), Expr::Name(n) if matches!(n.id.as_str(), "TypeVar" | "ParamSpec" | "TypeVarTuple"))
-                                {
-                                    self.env.define(
-                                        lhs_name.id.to_string(),
-                                        VarBinding {
-                                            ty: PysType::TypeVar(lhs_name.id.to_string()),
-                                            is_explicit_annotation: true,
-                                            is_final: false,
-                                        },
-                                    );
-                                } else if matches!(call.func.as_ref(), Expr::Name(n) if n.id.as_str() == "NewType")
-                                    && call.arguments.args.len() == 2
-                                {
-                                    let nt_name = lhs_name.id.to_string();
-                                    let base = self.resolve_type_expr(&call.arguments.args[1]);
-                                    let nt =
-                                        PysType::NewType(nt_name.clone(), Box::new(base.clone()));
-                                    self.env.type_aliases.insert(nt_name.clone(), nt.clone());
-                                    self.env.functions.insert(
-                                        nt_name.clone(),
-                                        FunctionSig {
-                                            name: nt_name.clone(),
-                                            params: vec![ParamSig {
-                                                name: "x".to_string(),
-                                                ty: base,
-                                                has_default: false,
-                                            }],
-                                            return_type: nt,
-                                            is_variadic: false,
-                                            has_kwargs: false,
-                                            vararg_ty: None,
-                                            kwarg_ty: None,
-                                            method_kind: MethodKind::Instance,
-                                        },
-                                    );
-                                    self.env.define(
-                                        nt_name,
-                                        VarBinding {
-                                            ty: PysType::Any,
-                                            is_explicit_annotation: true,
-                                            is_final: true,
-                                        },
-                                    );
-                                }
+                Stmt::AnnAssign(aa) => {
+                    if is_type_alias_annotation(&aa.annotation) {
+                        if let (Expr::Name(n), Some(val)) = (aa.target.as_ref(), &aa.value) {
+                            let resolved = self.resolve_type_expr(val);
+                            self.env.type_aliases.insert(n.id.to_string(), resolved);
+                            self.env.define(
+                                n.id.to_string(),
+                                VarBinding {
+                                    ty: PysType::Any,
+                                    is_explicit_annotation: true,
+                                    is_final: true,
+                                },
+                            );
+                        }
+                    }
+                }
+                Stmt::Assign(a) if a.targets.len() == 1 => {
+                    if let Expr::Name(lhs_name) = &a.targets[0] {
+                        if let Expr::Call(call) = a.value.as_ref() {
+                            if matches!(call.func.as_ref(), Expr::Name(n) if matches!(n.id.as_str(), "TypeVar" | "ParamSpec" | "TypeVarTuple"))
+                            {
+                                self.env.define(
+                                    lhs_name.id.to_string(),
+                                    VarBinding {
+                                        ty: PysType::TypeVar(lhs_name.id.to_string()),
+                                        is_explicit_annotation: true,
+                                        is_final: false,
+                                    },
+                                );
+                            } else if matches!(call.func.as_ref(), Expr::Name(n) if n.id.as_str() == "NewType")
+                                && call.arguments.args.len() == 2
+                            {
+                                let nt_name = lhs_name.id.to_string();
+                                let base = self.resolve_type_expr(&call.arguments.args[1]);
+                                let nt = PysType::NewType(nt_name.clone(), Box::new(base.clone()));
+                                self.env.type_aliases.insert(nt_name.clone(), nt.clone());
+                                self.env.functions.insert(
+                                    nt_name.clone(),
+                                    FunctionSig {
+                                        name: nt_name.clone(),
+                                        params: vec![ParamSig {
+                                            name: "x".to_string(),
+                                            ty: base,
+                                            has_default: false,
+                                        }],
+                                        return_type: nt,
+                                        is_variadic: false,
+                                        has_kwargs: false,
+                                        vararg_ty: None,
+                                        kwarg_ty: None,
+                                        method_kind: MethodKind::Instance,
+                                    },
+                                );
+                                self.env.define(
+                                    nt_name,
+                                    VarBinding {
+                                        ty: PysType::Any,
+                                        is_explicit_annotation: true,
+                                        is_final: true,
+                                    },
+                                );
                             }
+                        } else if is_likely_type_alias_expr(&a.value) {
+                            let resolved = self.resolve_type_expr(&a.value);
+                            self.env
+                                .type_aliases
+                                .insert(lhs_name.id.to_string(), resolved);
+                            self.env.define(
+                                lhs_name.id.to_string(),
+                                VarBinding {
+                                    ty: PysType::Any,
+                                    is_explicit_annotation: true,
+                                    is_final: false,
+                                },
+                            );
                         }
                     }
                 }
@@ -1602,6 +1628,21 @@ impl<'a> TypeChecker<'a> {
     fn check_stmt(&mut self, stmt: &Stmt, is_top_level: bool) {
         match stmt {
             Stmt::AnnAssign(aa) => {
+                if is_type_alias_annotation(&aa.annotation) {
+                    if let (Expr::Name(n), Some(val)) = (aa.target.as_ref(), &aa.value) {
+                        let resolved = self.resolve_type_expr(val);
+                        self.env.type_aliases.insert(n.id.to_string(), resolved);
+                        self.env.define(
+                            n.id.to_string(),
+                            VarBinding {
+                                ty: PysType::Any,
+                                is_explicit_annotation: true,
+                                is_final: true,
+                            },
+                        );
+                    }
+                    return;
+                }
                 let is_final_ann = is_final_type_expr(&aa.annotation);
                 let declared = self.resolve_type_expr(&aa.annotation);
                 if let Some(val) = &aa.value {
@@ -1740,9 +1781,14 @@ impl<'a> TypeChecker<'a> {
             Stmt::If(if_stmt) => {
                 self.infer_expr(&if_stmt.test, None);
                 let facts = extract_narrowing(&if_stmt.test, &self.env);
+                let mut hoisted: std::collections::HashMap<String, VarBinding> =
+                    std::collections::HashMap::new();
 
                 self.env.push_scope();
+                let mut branch_narrowed: std::collections::HashSet<String> =
+                    std::collections::HashSet::new();
                 for (var, narrowed_ty) in &facts.when_true {
+                    branch_narrowed.insert(var.clone());
                     self.env.define(
                         var.clone(),
                         VarBinding {
@@ -1755,7 +1801,21 @@ impl<'a> TypeChecker<'a> {
                 for s in &if_stmt.body {
                     self.check_stmt(s, false);
                 }
-                self.env.pop_scope();
+                let popped = self.env.pop_scope_returning();
+                for (k, b) in popped {
+                    if branch_narrowed.contains(&k) || self.env.lookup(&k).is_some() {
+                        continue;
+                    }
+                    hoisted
+                        .entry(k)
+                        .and_modify(|prev| {
+                            prev.ty = PysType::union(vec![prev.ty.clone(), b.ty.clone()]);
+                            prev.is_explicit_annotation =
+                                prev.is_explicit_annotation && b.is_explicit_annotation;
+                            prev.is_final = false;
+                        })
+                        .or_insert(b);
+                }
 
                 // Early-return narrowing: `if x is None: return ...` / `if not isinstance(x, T): return`
                 let body_always_returns =
@@ -1782,8 +1842,11 @@ impl<'a> TypeChecker<'a> {
                         None
                     };
                     self.env.push_scope();
+                    let mut clause_narrowed: std::collections::HashSet<String> =
+                        std::collections::HashSet::new();
                     if let Some(cf) = &clause_facts {
                         for (var, narrowed_ty) in &cf.when_true {
+                            clause_narrowed.insert(var.clone());
                             self.env.define(
                                 var.clone(),
                                 VarBinding {
@@ -1795,6 +1858,7 @@ impl<'a> TypeChecker<'a> {
                         }
                     } else {
                         for (var, narrowed_ty) in &prev_neg {
+                            clause_narrowed.insert(var.clone());
                             self.env.define(
                                 var.clone(),
                                 VarBinding {
@@ -1808,10 +1872,29 @@ impl<'a> TypeChecker<'a> {
                     for s in &clause.body {
                         self.check_stmt(s, false);
                     }
-                    self.env.pop_scope();
+                    let popped = self.env.pop_scope_returning();
+                    for (k, b) in popped {
+                        if clause_narrowed.contains(&k) || self.env.lookup(&k).is_some() {
+                            continue;
+                        }
+                        hoisted
+                            .entry(k)
+                            .and_modify(|prev| {
+                                prev.ty = PysType::union(vec![prev.ty.clone(), b.ty.clone()]);
+                                prev.is_explicit_annotation =
+                                    prev.is_explicit_annotation && b.is_explicit_annotation;
+                                prev.is_final = false;
+                            })
+                            .or_insert(b);
+                    }
                     if let Some(cf) = clause_facts {
                         prev_neg.extend(cf.when_false);
                     }
+                }
+
+                // Python function scoping: variables newly bound inside if/elif/else remain visible afterwards
+                for (k, b) in hoisted {
+                    self.env.define(k, b);
                 }
             }
             Stmt::For(f) => {
@@ -2743,6 +2826,7 @@ impl<'a> TypeChecker<'a> {
                 PysType::Any
             }
             Expr::ListComp(lc) => {
+                self.current_fn_has_loop = true;
                 self.env.push_scope();
                 for gen in &lc.generators {
                     let it = self.infer_expr(&gen.iter, None);
@@ -3615,6 +3699,26 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    fn lookup_binop_dunder(
+        &self,
+        lt: &PysType,
+        rt: &PysType,
+        fwd: &str,
+        rev: &str,
+    ) -> Option<PysType> {
+        if let PysType::Class(c) = lt {
+            if let Some(sig) = self.env.lookup_class_method(c, fwd) {
+                return Some(sig.return_type.clone());
+            }
+        }
+        if let PysType::Class(rc) = rt {
+            if let Some(sig) = self.env.lookup_class_method(rc, rev) {
+                return Some(sig.return_type.clone());
+            }
+        }
+        None
+    }
+
     fn check_binop(
         &mut self,
         lt: &PysType,
@@ -3622,9 +3726,7 @@ impl<'a> TypeChecker<'a> {
         rt: &PysType,
         byte_offset: usize,
     ) -> PysType {
-        if matches!(lt, PysType::Any | PysType::Unknown)
-            || matches!(rt, PysType::Any | PysType::Unknown)
-        {
+        if type_contains_any(lt) || type_contains_any(rt) {
             return PysType::Any;
         }
         match op {
@@ -3637,8 +3739,16 @@ impl<'a> TypeChecker<'a> {
                     }
                 } else if *lt == PysType::Str && *rt == PysType::Str {
                     PysType::Str
+                } else if *lt == PysType::Bytes && *rt == PysType::Bytes {
+                    PysType::Bytes
                 } else if let (PysType::List(a), PysType::List(b)) = (lt, rt) {
                     PysType::List(Box::new(PysType::union(vec![(**a).clone(), (**b).clone()])))
+                } else if let (PysType::Tuple(a), PysType::Tuple(b)) = (lt, rt) {
+                    let mut out = a.clone();
+                    out.extend(b.iter().cloned());
+                    PysType::Tuple(out)
+                } else if let Some(ret) = self.lookup_binop_dunder(lt, rt, "__add__", "__radd__") {
+                    ret
                 } else {
                     if self.strict_mode {
                         let pos = self.sm.byte_to_pos(self.source, byte_offset);
@@ -3663,11 +3773,24 @@ impl<'a> TypeChecker<'a> {
                     {
                         return PysType::Str;
                     }
+                    if (*lt == PysType::Bytes && *rt == PysType::Int)
+                        || (*lt == PysType::Int && *rt == PysType::Bytes)
+                    {
+                        return PysType::Bytes;
+                    }
                     if let (PysType::List(inner), PysType::Int) = (lt, rt) {
                         return PysType::List(inner.clone());
                     }
                     if let (PysType::Int, PysType::List(inner)) = (lt, rt) {
                         return PysType::List(inner.clone());
+                    }
+                }
+                if op == Operator::Mod && *lt == PysType::Str {
+                    return PysType::Str;
+                }
+                if op == Operator::Sub {
+                    if let (PysType::Set(a), PysType::Set(_)) = (lt, rt) {
+                        return PysType::Set(a.clone());
                     }
                 }
                 if lt.is_numeric() && rt.is_numeric() {
@@ -3676,7 +3799,17 @@ impl<'a> TypeChecker<'a> {
                     } else {
                         PysType::Int
                     }
-                } else {
+                } else if let Some((fwd, rev)) = match op {
+                    Operator::Sub => Some(("__sub__", "__rsub__")),
+                    Operator::Mult => Some(("__mul__", "__rmul__")),
+                    Operator::FloorDiv => Some(("__floordiv__", "__rfloordiv__")),
+                    Operator::Mod => Some(("__mod__", "__rmod__")),
+                    Operator::Pow => Some(("__pow__", "__rpow__")),
+                    _ => None,
+                } {
+                    if let Some(ret) = self.lookup_binop_dunder(lt, rt, fwd, rev) {
+                        return ret;
+                    }
                     if self.strict_mode {
                         let pos = self.sm.byte_to_pos(self.source, byte_offset);
                         self.diags.push(Diagnostic::error(
@@ -3687,6 +3820,8 @@ impl<'a> TypeChecker<'a> {
                             None,
                         ));
                     }
+                    PysType::Any
+                } else {
                     PysType::Any
                 }
             }
@@ -3783,20 +3918,41 @@ impl<'a> TypeChecker<'a> {
                     && matches!(rt, PysType::Int | PysType::Bool)
                 {
                     PysType::Int
-                } else {
-                    if self.strict_mode {
-                        let pos = self.sm.byte_to_pos(self.source, byte_offset);
-                        self.diags.push(Diagnostic::error(
-                            pos.line,
-                            pos.column,
-                            ErrorCode::E001,
-                            format!(
-                                "Bitwise operation requires 'int', got '{}' and '{}'",
-                                lt, rt
-                            ),
-                            None,
-                        ));
+                } else if matches!(op, Operator::BitAnd | Operator::BitOr | Operator::BitXor)
+                    && matches!((lt, rt), (PysType::Set(_), PysType::Set(_)))
+                {
+                    if let (PysType::Set(a), PysType::Set(b)) = (lt, rt) {
+                        PysType::Set(Box::new(PysType::union(vec![(**a).clone(), (**b).clone()])))
+                    } else {
+                        PysType::Any
                     }
+                } else if let Some((fwd, rev)) = match op {
+                    Operator::LShift => Some(("__lshift__", "__rlshift__")),
+                    Operator::RShift => Some(("__rshift__", "__rrshift__")),
+                    Operator::BitAnd => Some(("__and__", "__rand__")),
+                    Operator::BitOr => Some(("__or__", "__ror__")),
+                    Operator::BitXor => Some(("__xor__", "__rxor__")),
+                    _ => None,
+                } {
+                    if let Some(ret) = self.lookup_binop_dunder(lt, rt, fwd, rev) {
+                        ret
+                    } else {
+                        if self.strict_mode {
+                            let pos = self.sm.byte_to_pos(self.source, byte_offset);
+                            self.diags.push(Diagnostic::error(
+                                pos.line,
+                                pos.column,
+                                ErrorCode::E001,
+                                format!(
+                                    "Bitwise operation requires 'int', got '{}' and '{}'",
+                                    lt, rt
+                                ),
+                                None,
+                            ));
+                        }
+                        PysType::Int
+                    }
+                } else {
                     PysType::Int
                 }
             }
@@ -3852,10 +4008,11 @@ impl<'a> TypeChecker<'a> {
             Expr::Subscript(s) => {
                 if let Expr::Name(base) = s.value.as_ref() {
                     match base.id.as_str() {
-                        "list" | "List" => {
+                        "list" | "List" | "Sequence" | "MutableSequence" => {
                             PysType::List(Box::new(self.resolve_type_expr(&s.slice)))
                         }
-                        "set" | "Set" => PysType::Set(Box::new(self.resolve_type_expr(&s.slice))),
+                        "set" | "Set" | "frozenset" | "FrozenSet" | "AbstractSet"
+                        | "MutableSet" => PysType::Set(Box::new(self.resolve_type_expr(&s.slice))),
                         "Optional" => PysType::optional(self.resolve_type_expr(&s.slice)),
                         "Final" | "Required" | "NotRequired" | "Unpack" | "ClassVar"
                         | "InitVar" => self.resolve_type_expr(&s.slice),
@@ -3931,7 +4088,7 @@ impl<'a> TypeChecker<'a> {
                                 self.resolve_type_expr(&s.slice)
                             }
                         }
-                        "dict" | "Dict" => {
+                        "dict" | "Dict" | "Mapping" | "MutableMapping" => {
                             if let Expr::Tuple(t) = s.slice.as_ref() {
                                 if t.elts.len() == 2 {
                                     let k = self.resolve_type_expr(&t.elts[0]);
@@ -4197,4 +4354,89 @@ fn stmts_always_return(stmts: &[Stmt], exhaustive_matches: &HashSet<u32>) -> boo
         }
     }
     false
+}
+
+fn type_contains_any(ty: &PysType) -> bool {
+    match ty {
+        PysType::Any | PysType::Unknown => true,
+        PysType::Union(items) => items.iter().any(type_contains_any),
+        _ => false,
+    }
+}
+
+fn is_type_alias_annotation(ann: &Expr) -> bool {
+    match ann {
+        Expr::Name(n) => n.id.as_str() == "TypeAlias",
+        Expr::Attribute(a) => a.attr.as_str() == "TypeAlias",
+        _ => false,
+    }
+}
+
+fn is_likely_type_alias_expr(expr: &Expr) -> bool {
+    match expr {
+        Expr::Subscript(s) => match s.value.as_ref() {
+            Expr::Name(n) => matches!(
+                n.id.as_str(),
+                "Union"
+                    | "Optional"
+                    | "Callable"
+                    | "Literal"
+                    | "list"
+                    | "List"
+                    | "dict"
+                    | "Dict"
+                    | "set"
+                    | "Set"
+                    | "frozenset"
+                    | "FrozenSet"
+                    | "tuple"
+                    | "Tuple"
+                    | "Sequence"
+                    | "MutableSequence"
+                    | "Mapping"
+                    | "MutableMapping"
+                    | "Iterable"
+                    | "Iterator"
+                    | "Generator"
+                    | "Awaitable"
+                    | "Type"
+                    | "type"
+                    | "Annotated"
+            ),
+            Expr::Attribute(a) => matches!(
+                a.attr.as_str(),
+                "Union" | "Optional" | "Callable" | "Literal" | "Sequence" | "Mapping" | "Iterable"
+            ),
+            _ => false,
+        },
+        Expr::BinOp(b) if b.op == Operator::BitOr => {
+            let is_type_atom = |e: &Expr| -> bool {
+                match e {
+                    Expr::NoneLiteral(_) => true,
+                    Expr::Name(n) => {
+                        let s = n.id.as_str();
+                        matches!(
+                            s,
+                            "int"
+                                | "float"
+                                | "bool"
+                                | "str"
+                                | "bytes"
+                                | "bytearray"
+                                | "object"
+                                | "Any"
+                                | "None"
+                        ) || s.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                    }
+                    Expr::Subscript(_) => is_likely_type_alias_expr(e),
+                    Expr::BinOp(inner) if inner.op == Operator::BitOr => {
+                        is_likely_type_alias_expr(e)
+                    }
+                    _ => false,
+                }
+            };
+            is_type_atom(&b.left) && is_type_atom(&b.right)
+        }
+        _ => false,
+    }
 }
