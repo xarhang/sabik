@@ -7,6 +7,7 @@ fn p(name: &str, ty: PysType, has_default: bool) -> ParamSig {
         name: name.to_string(),
         ty,
         has_default,
+        is_kwonly: false,
     }
 }
 

@@ -70,6 +70,8 @@ pub struct ParamSig {
     pub name: String,
     pub ty: PysType,
     pub has_default: bool,
+    #[serde(default)]
+    pub is_kwonly: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -399,6 +401,7 @@ impl PysType {
             }
             (PysType::Protocol(a), PysType::Protocol(b)) => a.name == b.name,
             (PysType::Callable { .. }, PysType::Callable { .. }) => true,
+            (PysType::Class(_), PysType::Callable { .. }) => true,
             (PysType::Awaitable(a), PysType::Awaitable(b)) => a.is_assignable_to(b),
             (PysType::AsyncIterable(a), PysType::AsyncIterable(b)) => a.is_assignable_to(b),
             (PysType::NewType(a, _), PysType::NewType(b, _)) => a == b,
@@ -625,6 +628,18 @@ impl TypeEnv {
             "SystemExit",
             "KeyboardInterrupt",
             "GeneratorExit",
+            "Warning",
+            "UserWarning",
+            "DeprecationWarning",
+            "PendingDeprecationWarning",
+            "SyntaxWarning",
+            "RuntimeWarning",
+            "FutureWarning",
+            "ImportWarning",
+            "UnicodeWarning",
+            "BytesWarning",
+            "EncodingWarning",
+            "ResourceWarning",
             "Any",
             "Optional",
             "Union",
@@ -731,14 +746,14 @@ impl TypeEnv {
         }
     }
 
-    /// Check assignability taking `StrEnum` / `IntEnum` subtyping into account.
+    /// Check assignability taking `StrEnum` / `IntEnum`, class inheritance, and nested containers into account.
     pub fn is_assignable(&self, actual: &PysType, expected: &PysType) -> bool {
         if actual.is_assignable_to(expected) {
             return true;
         }
         if let PysType::Class(enum_name) = actual {
             if let Some(val_ty) = self.enums.get(enum_name) {
-                return val_ty.is_assignable_to(expected);
+                return self.is_assignable(val_ty, expected);
             }
         }
         if let PysType::Union(items) = expected {
@@ -747,7 +762,32 @@ impl TypeEnv {
         if let PysType::Union(src_items) = actual {
             return src_items.iter().all(|s| self.is_assignable(s, expected));
         }
-        false
+        match (actual, expected) {
+            (PysType::Class(a), PysType::Class(b)) => self.is_subclass(a, b),
+            (PysType::Class(a), PysType::Dict(_, _))
+                if matches!(a.as_str(), "defaultdict" | "OrderedDict" | "Counter") =>
+            {
+                true
+            }
+            (PysType::List(a), PysType::List(b)) => self.is_assignable(a, b),
+            (PysType::Set(a), PysType::Set(b)) => self.is_assignable(a, b),
+            (PysType::Dict(k1, v1), PysType::Dict(k2, v2)) => {
+                self.is_assignable(k1, k2) && self.is_assignable(v1, v2)
+            }
+            (PysType::Tuple(a), PysType::Tuple(b)) => {
+                a.len() == b.len()
+                    && a.iter()
+                        .zip(b.iter())
+                        .all(|(x, y)| self.is_assignable(x, y))
+            }
+            (PysType::VarTuple(a), PysType::VarTuple(b)) => self.is_assignable(a, b),
+            (PysType::Tuple(elems), PysType::VarTuple(t)) => {
+                elems.iter().all(|e| self.is_assignable(e, t))
+            }
+            (PysType::Awaitable(a), PysType::Awaitable(b)) => self.is_assignable(a, b),
+            (PysType::AsyncIterable(a), PysType::AsyncIterable(b)) => self.is_assignable(a, b),
+            _ => false,
+        }
     }
 
     pub fn is_subclass(&self, sub: &str, sup: &str) -> bool {

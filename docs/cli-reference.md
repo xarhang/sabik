@@ -130,6 +130,7 @@ extra_paths = []
 | --- | --- | --- |
 | `SABIK_NO_CXX` / `PYS_NO_CXX` | `1` | Disable C++20 compilation and force Tier-3 Python fallback |
 | `SABIK_NO_CAPI` | `1` | Disable optional CPython C-API `METH_FASTCALL` bindings and always use `ctypes.CDLL` |
+| `SABIK_PYTHON_INCLUDE` | path list | Override `Python.h` include dirs (`:` on POSIX, `;` on Windows; e.g. `<inc>/python3.14:<inc>`) |
 | `SABIK_CXX` / `PYS_CXX` | path | Override auto-detected C++20 compiler (`g++`/`clang++`/`zig c++`) |
 | `SABIK_CACHE_DIR` / `PYS_CACHE_DIR` | path | Override `~/.sabik/cache` location |
 | `PYO3_PYTHON` | path | Python interpreter for `Python.h` lookup & `--features embedded` builds |

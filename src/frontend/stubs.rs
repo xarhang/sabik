@@ -288,6 +288,7 @@ impl StubLoader {
         let child_loader = StubLoader::new(child_dir, self.project_root.clone());
         let mut imported_ifaces: BTreeMap<String, ObjectShape> = BTreeMap::new();
         let mut imported_protos: BTreeMap<String, ProtocolShape> = BTreeMap::new();
+        let mut imported_aliases: BTreeMap<String, PysType> = BTreeMap::new();
         let mut sig_buf = String::new();
         for stmt in &parsed.module.body {
             match stmt {
@@ -316,6 +317,9 @@ impl StubLoader {
                                 }
                                 if let Some(pr) = dep_stub.protocols.get(&orig) {
                                     imported_protos.insert(bind.clone(), pr.clone());
+                                }
+                                if let Some(al) = dep_stub.type_aliases.get(&orig) {
+                                    imported_aliases.insert(bind.clone(), al.clone());
                                 }
                             }
                         }
@@ -584,44 +588,68 @@ impl StubLoader {
         for (k, v) in &stub.protocols {
             protos.insert(k.clone(), v.clone());
         }
+        let mut aliases = imported_aliases;
+        for (k, v) in &stub.type_aliases {
+            aliases.insert(k.clone(), v.clone());
+        }
+        for v in stub.type_aliases.values_mut() {
+            let mut seen = HashSet::new();
+            *v = resolve_intra_stub_type(v, &ifaces, &protos, &aliases, &mut seen);
+        }
+        for (k, v) in &stub.type_aliases {
+            aliases.insert(k.clone(), v.clone());
+        }
         for f in stub.functions.values_mut() {
             for p in &mut f.params {
-                p.ty = resolve_intra_stub_type(&p.ty, &ifaces, &protos);
+                let mut seen = HashSet::new();
+                p.ty = resolve_intra_stub_type(&p.ty, &ifaces, &protos, &aliases, &mut seen);
             }
-            f.return_type = resolve_intra_stub_type(&f.return_type, &ifaces, &protos);
+            let mut seen = HashSet::new();
+            f.return_type =
+                resolve_intra_stub_type(&f.return_type, &ifaces, &protos, &aliases, &mut seen);
         }
         for shape in stub.interfaces.values_mut() {
             for fd in &mut shape.fields {
-                fd.ty = resolve_intra_stub_type(&fd.ty, &ifaces, &protos);
+                let mut seen = HashSet::new();
+                fd.ty = resolve_intra_stub_type(&fd.ty, &ifaces, &protos, &aliases, &mut seen);
             }
         }
         for dc in stub.dataclasses.values_mut() {
             for fd in &mut dc.fields {
-                fd.ty = resolve_intra_stub_type(&fd.ty, &ifaces, &protos);
+                let mut seen = HashSet::new();
+                fd.ty = resolve_intra_stub_type(&fd.ty, &ifaces, &protos, &aliases, &mut seen);
             }
         }
         for attrs in stub.classes.values_mut() {
             for ty in attrs.values_mut() {
-                *ty = resolve_intra_stub_type(ty, &ifaces, &protos);
+                let mut seen = HashSet::new();
+                *ty = resolve_intra_stub_type(ty, &ifaces, &protos, &aliases, &mut seen);
             }
         }
         for ms in stub.class_methods.values_mut() {
             for m in ms.values_mut() {
                 for p in &mut m.params {
-                    p.ty = resolve_intra_stub_type(&p.ty, &ifaces, &protos);
+                    let mut seen = HashSet::new();
+                    p.ty = resolve_intra_stub_type(&p.ty, &ifaces, &protos, &aliases, &mut seen);
                 }
-                m.return_type = resolve_intra_stub_type(&m.return_type, &ifaces, &protos);
+                let mut seen = HashSet::new();
+                m.return_type =
+                    resolve_intra_stub_type(&m.return_type, &ifaces, &protos, &aliases, &mut seen);
             }
         }
         for v in stub.variables.values_mut() {
-            *v = resolve_intra_stub_type(v, &ifaces, &protos);
+            let mut seen = HashSet::new();
+            *v = resolve_intra_stub_type(v, &ifaces, &protos, &aliases, &mut seen);
         }
         for ovs in stub.overloads.values_mut() {
             for f in ovs.iter_mut() {
                 for p in &mut f.params {
-                    p.ty = resolve_intra_stub_type(&p.ty, &ifaces, &protos);
+                    let mut seen = HashSet::new();
+                    p.ty = resolve_intra_stub_type(&p.ty, &ifaces, &protos, &aliases, &mut seen);
                 }
-                f.return_type = resolve_intra_stub_type(&f.return_type, &ifaces, &protos);
+                let mut seen = HashSet::new();
+                f.return_type =
+                    resolve_intra_stub_type(&f.return_type, &ifaces, &protos, &aliases, &mut seen);
             }
         }
 
@@ -651,6 +679,8 @@ fn resolve_intra_stub_type(
     ty: &PysType,
     ifaces: &BTreeMap<String, ObjectShape>,
     protos: &BTreeMap<String, ProtocolShape>,
+    aliases: &BTreeMap<String, PysType>,
+    seen: &mut HashSet<String>,
 ) -> PysType {
     match ty {
         PysType::Class(name) => {
@@ -658,35 +688,53 @@ fn resolve_intra_stub_type(
                 PysType::Object(sh.clone())
             } else if let Some(pr) = protos.get(name) {
                 PysType::Protocol(pr.clone())
+            } else if let Some(al) = aliases.get(name) {
+                if seen.insert(name.clone()) {
+                    let res = resolve_intra_stub_type(al, ifaces, protos, aliases, seen);
+                    seen.remove(name);
+                    res
+                } else {
+                    ty.clone()
+                }
             } else {
                 ty.clone()
             }
         }
-        PysType::List(t) => PysType::List(Box::new(resolve_intra_stub_type(t, ifaces, protos))),
-        PysType::Set(t) => PysType::Set(Box::new(resolve_intra_stub_type(t, ifaces, protos))),
+        PysType::List(t) => PysType::List(Box::new(resolve_intra_stub_type(
+            t, ifaces, protos, aliases, seen,
+        ))),
+        PysType::Set(t) => PysType::Set(Box::new(resolve_intra_stub_type(
+            t, ifaces, protos, aliases, seen,
+        ))),
         PysType::Dict(k, v) => PysType::Dict(
-            Box::new(resolve_intra_stub_type(k, ifaces, protos)),
-            Box::new(resolve_intra_stub_type(v, ifaces, protos)),
+            Box::new(resolve_intra_stub_type(k, ifaces, protos, aliases, seen)),
+            Box::new(resolve_intra_stub_type(v, ifaces, protos, aliases, seen)),
         ),
         PysType::Tuple(ts) => PysType::Tuple(
             ts.iter()
-                .map(|t| resolve_intra_stub_type(t, ifaces, protos))
+                .map(|t| resolve_intra_stub_type(t, ifaces, protos, aliases, seen))
                 .collect(),
         ),
+        PysType::VarTuple(t) => PysType::VarTuple(Box::new(resolve_intra_stub_type(
+            t, ifaces, protos, aliases, seen,
+        ))),
         PysType::Union(ts) => PysType::union(
             ts.iter()
-                .map(|t| resolve_intra_stub_type(t, ifaces, protos))
+                .map(|t| resolve_intra_stub_type(t, ifaces, protos, aliases, seen))
                 .collect(),
         ),
-        PysType::Awaitable(t) => {
-            PysType::Awaitable(Box::new(resolve_intra_stub_type(t, ifaces, protos)))
-        }
+        PysType::Awaitable(t) => PysType::Awaitable(Box::new(resolve_intra_stub_type(
+            t, ifaces, protos, aliases, seen,
+        ))),
+        PysType::AsyncIterable(t) => PysType::AsyncIterable(Box::new(resolve_intra_stub_type(
+            t, ifaces, protos, aliases, seen,
+        ))),
         PysType::Callable { params, ret } => PysType::Callable {
             params: params
                 .iter()
-                .map(|p| resolve_intra_stub_type(p, ifaces, protos))
+                .map(|p| resolve_intra_stub_type(p, ifaces, protos, aliases, seen))
                 .collect(),
-            ret: Box::new(resolve_intra_stub_type(ret, ifaces, protos)),
+            ret: Box::new(resolve_intra_stub_type(ret, ifaces, protos, aliases, seen)),
         },
         other => other.clone(),
     }
@@ -709,7 +757,6 @@ fn extract_fn_sig(f: &ruff_python_ast::StmtFunctionDef, type_params: &[String]) 
         .posonlyargs
         .iter()
         .chain(f.parameters.args.iter())
-        .chain(f.parameters.kwonlyargs.iter())
         .map(|p| ParamSig {
             name: p.parameter.name.to_string(),
             ty: p
@@ -719,7 +766,21 @@ fn extract_fn_sig(f: &ruff_python_ast::StmtFunctionDef, type_params: &[String]) 
                 .map(|e| quick_resolve_type(e, type_params))
                 .unwrap_or(PysType::Any),
             has_default: p.default.is_some(),
+            is_kwonly: false,
         })
+        .chain(f.parameters.kwonlyargs.iter().map(|p| {
+            ParamSig {
+                name: p.parameter.name.to_string(),
+                ty: p
+                    .parameter
+                    .annotation
+                    .as_deref()
+                    .map(|e| quick_resolve_type(e, type_params))
+                    .unwrap_or(PysType::Any),
+                has_default: p.default.is_some(),
+                is_kwonly: true,
+            }
+        }))
         .collect();
     let vararg_ty = f.parameters.vararg.as_ref().map(|v| {
         v.annotation
@@ -774,7 +835,25 @@ fn quick_literal_value(expr: &Expr) -> Option<LiteralValue> {
 }
 
 fn quick_resolve_type(expr: &Expr, type_params: &[String]) -> PysType {
+    quick_resolve_type_d(expr, type_params, 0)
+}
+
+fn quick_resolve_type_d(expr: &Expr, type_params: &[String], depth: usize) -> PysType {
+    if depth > 4 {
+        return PysType::Any;
+    }
     match expr {
+        Expr::StringLiteral(s) => {
+            let txt = s.value.to_str();
+            if let Ok(parsed) = parse_module_py314(txt, txt) {
+                if parsed.module.body.len() == 1 {
+                    if let Stmt::Expr(e) = &parsed.module.body[0] {
+                        return quick_resolve_type_d(&e.value, type_params, depth + 1);
+                    }
+                }
+            }
+            PysType::Any
+        }
         Expr::Name(n) => {
             if type_params.iter().any(|t| t == n.id.as_str()) {
                 return PysType::TypeVar(n.id.to_string());
@@ -784,8 +863,9 @@ fn quick_resolve_type(expr: &Expr, type_params: &[String]) -> PysType {
                 "float" => PysType::Float,
                 "bool" => PysType::Bool,
                 "str" => PysType::Str,
-                "bytes" => PysType::Bytes,
+                "bytes" | "bytearray" => PysType::Bytes,
                 "None" => PysType::NoneType,
+                "NoReturn" | "Never" => PysType::Never,
                 "i64_array" => PysType::I64Array,
                 "f64_array" => PysType::F64Array,
                 "Any" => PysType::Any,
@@ -795,31 +875,73 @@ fn quick_resolve_type(expr: &Expr, type_params: &[String]) -> PysType {
         }
         Expr::NoneLiteral(_) => PysType::NoneType,
         Expr::BinOp(b) => PysType::union(vec![
-            quick_resolve_type(&b.left, type_params),
-            quick_resolve_type(&b.right, type_params),
+            quick_resolve_type_d(&b.left, type_params, depth + 1),
+            quick_resolve_type_d(&b.right, type_params, depth + 1),
         ]),
         Expr::Subscript(s) => {
             if let Expr::Name(base) = s.value.as_ref() {
                 match base.id.as_str() {
-                    "Required" | "NotRequired" => quick_resolve_type(&s.slice, type_params),
-                    "TypeGuard" => {
-                        PysType::TypeGuard(Box::new(quick_resolve_type(&s.slice, type_params)))
+                    "Required" | "NotRequired" | "Final" | "ClassVar" | "InitVar" | "Unpack" => {
+                        quick_resolve_type_d(&s.slice, type_params, depth + 1)
                     }
-                    "TypeIs" => {
-                        PysType::TypeIs(Box::new(quick_resolve_type(&s.slice, type_params)))
+                    "Annotated" => match s.slice.as_ref() {
+                        Expr::Tuple(t) if !t.elts.is_empty() => {
+                            quick_resolve_type_d(&t.elts[0], type_params, depth + 1)
+                        }
+                        other => quick_resolve_type_d(other, type_params, depth + 1),
+                    },
+                    "TypeGuard" => PysType::TypeGuard(Box::new(quick_resolve_type_d(
+                        &s.slice,
+                        type_params,
+                        depth + 1,
+                    ))),
+                    "TypeIs" => PysType::TypeIs(Box::new(quick_resolve_type_d(
+                        &s.slice,
+                        type_params,
+                        depth + 1,
+                    ))),
+                    "list" | "List" | "Sequence" | "MutableSequence" => PysType::List(Box::new(
+                        quick_resolve_type_d(&s.slice, type_params, depth + 1),
+                    )),
+                    "Iterable" | "Iterator" | "Generator" => {
+                        let y = match s.slice.as_ref() {
+                            Expr::Tuple(t) if !t.elts.is_empty() => {
+                                quick_resolve_type_d(&t.elts[0], type_params, depth + 1)
+                            }
+                            other => quick_resolve_type_d(other, type_params, depth + 1),
+                        };
+                        PysType::List(Box::new(y))
                     }
-                    "list" | "List" | "Sequence" | "MutableSequence" => {
-                        PysType::List(Box::new(quick_resolve_type(&s.slice, type_params)))
+                    "AsyncIterable" | "AsyncIterator" | "AsyncGenerator" => {
+                        let y = match s.slice.as_ref() {
+                            Expr::Tuple(t) if !t.elts.is_empty() => {
+                                quick_resolve_type_d(&t.elts[0], type_params, depth + 1)
+                            }
+                            other => quick_resolve_type_d(other, type_params, depth + 1),
+                        };
+                        PysType::AsyncIterable(Box::new(y))
                     }
                     "set" | "Set" | "frozenset" | "FrozenSet" | "AbstractSet" | "MutableSet" => {
-                        PysType::Set(Box::new(quick_resolve_type(&s.slice, type_params)))
+                        PysType::Set(Box::new(quick_resolve_type_d(
+                            &s.slice,
+                            type_params,
+                            depth + 1,
+                        )))
                     }
                     "dict" | "Dict" | "Mapping" | "MutableMapping" => {
                         if let Expr::Tuple(t) = s.slice.as_ref() {
                             if t.elts.len() == 2 {
                                 return PysType::Dict(
-                                    Box::new(quick_resolve_type(&t.elts[0], type_params)),
-                                    Box::new(quick_resolve_type(&t.elts[1], type_params)),
+                                    Box::new(quick_resolve_type_d(
+                                        &t.elts[0],
+                                        type_params,
+                                        depth + 1,
+                                    )),
+                                    Box::new(quick_resolve_type_d(
+                                        &t.elts[1],
+                                        type_params,
+                                        depth + 1,
+                                    )),
                                 );
                             }
                         }
@@ -827,17 +949,65 @@ fn quick_resolve_type(expr: &Expr, type_params: &[String]) -> PysType {
                     }
                     "tuple" | "Tuple" => {
                         if let Expr::Tuple(t) = s.slice.as_ref() {
+                            if t.elts.len() == 2 && matches!(t.elts[1], Expr::EllipsisLiteral(_)) {
+                                return PysType::VarTuple(Box::new(quick_resolve_type_d(
+                                    &t.elts[0],
+                                    type_params,
+                                    depth + 1,
+                                )));
+                            }
                             PysType::Tuple(
                                 t.elts
                                     .iter()
-                                    .map(|e| quick_resolve_type(e, type_params))
+                                    .map(|e| quick_resolve_type_d(e, type_params, depth + 1))
                                     .collect(),
                             )
                         } else {
-                            PysType::Tuple(vec![quick_resolve_type(&s.slice, type_params)])
+                            PysType::Tuple(vec![quick_resolve_type_d(
+                                &s.slice,
+                                type_params,
+                                depth + 1,
+                            )])
                         }
                     }
-                    "Optional" => PysType::optional(quick_resolve_type(&s.slice, type_params)),
+                    "Callable" => {
+                        if let Expr::Tuple(t) = s.slice.as_ref() {
+                            if t.elts.len() == 2 {
+                                let params = match &t.elts[0] {
+                                    Expr::List(l) => l
+                                        .elts
+                                        .iter()
+                                        .map(|e| quick_resolve_type_d(e, type_params, depth + 1))
+                                        .collect(),
+                                    _ => Vec::new(),
+                                };
+                                let ret = quick_resolve_type_d(&t.elts[1], type_params, depth + 1);
+                                return PysType::Callable {
+                                    params,
+                                    ret: Box::new(ret),
+                                };
+                            }
+                        }
+                        PysType::Callable {
+                            params: Vec::new(),
+                            ret: Box::new(PysType::Any),
+                        }
+                    }
+                    "Union" => {
+                        if let Expr::Tuple(t) = s.slice.as_ref() {
+                            PysType::union(
+                                t.elts
+                                    .iter()
+                                    .map(|e| quick_resolve_type_d(e, type_params, depth + 1))
+                                    .collect(),
+                            )
+                        } else {
+                            quick_resolve_type_d(&s.slice, type_params, depth + 1)
+                        }
+                    }
+                    "Optional" => {
+                        PysType::optional(quick_resolve_type_d(&s.slice, type_params, depth + 1))
+                    }
                     "Literal" => {
                         let vals: Vec<LiteralValue> = match s.slice.as_ref() {
                             Expr::Tuple(t) => {

@@ -98,6 +98,98 @@ def check_object_top() -> object:
 }
 
 #[test]
+fn track_b_round2_kwonly_walrus_nested_subclass_forward_and_gen() {
+    let src = r#"from collections import defaultdict
+from typing import Any, Callable, NoReturn, cast
+
+class BaseErr(Exception):
+    pass
+
+class CustomErr(BaseErr):
+    pass
+
+class Animal:
+    name: str
+
+class Dog(Animal):
+    pass
+
+def fail_now(msg: str) -> NoReturn:
+    raise CustomErr(msg)
+
+def takes_kwonly(x: int, *, flag: bool = False, label: str = "ok") -> str:
+    return label if flag else str(x)
+
+def takes_varargs(*items: int, sep: str = ",") -> str:
+    return sep
+
+def use_calls() -> str:
+    a = takes_kwonly(1, flag=True)
+    b = takes_varargs(1, 2, 3, sep=";")
+    return a + b
+
+def walrus_narrow(data: dict[str, int]) -> int:
+    if (value := data.get("k")) is None:
+        return 0
+    return value + 1
+
+def if_none_reassign(x: int | None, fallback: int) -> int:
+    if x is None:
+        x = fallback
+    return x + 1
+
+def nested_helper_hoist(flag: bool) -> str:
+    if flag:
+        def fmt(s: str) -> str:
+            return s
+        out = fmt("hi")
+    else:
+        out = "no"
+    return out
+
+def forward_global_use() -> str:
+    return LATE_GLOBAL
+
+LATE_GLOBAL = "ready"
+
+def use_subclass_and_containers(dogs: list[Dog], err: CustomErr) -> BaseErr:
+    _animals: list[Animal] = dogs
+    _ex: Exception = err
+    _ = (_animals, _ex)
+    return err
+
+def use_defaultdict() -> dict[str, int]:
+    d = defaultdict(int)
+    return d
+
+def gen_with_bare_return(n: int) -> list[int]:
+    if n <= 0:
+        return
+    yield n
+
+def use_cast(x: object) -> str:
+    return cast("str", x)
+
+def takes_cb(fn: Callable[[int], Animal]) -> Animal:
+    return fn(1)
+
+def pass_ctor() -> Animal:
+    return takes_cb(Dog)
+"#;
+    let dir = temp_dir("track_b_r2");
+    let file = dir.join("round2.py");
+    std::fs::write(&file, src).unwrap();
+    let res = compile_source(&file, src, true);
+    let errs: Vec<_> = res
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == sabik::diagnostics::Severity::Error)
+        .collect();
+    assert!(errs.is_empty(), "expected 0 strict errors, got: {errs:#?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn track_c_cpp20_bytes_list_comp_append_parity_and_traps() {
     let src = r#"@pure
 def bytes_xor(data: bytes, key: int) -> bytes:

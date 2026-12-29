@@ -66,9 +66,19 @@ pub fn extract_narrowing(expr: &Expr, env: &TypeEnv) -> NarrowingFacts {
             out
         }
         Expr::Compare(c) if c.ops.len() == 1 && c.operands.len() == 2 => {
+            fn unwrap_name(e: &Expr) -> Option<&str> {
+                match e {
+                    Expr::Name(n) => Some(n.id.as_str()),
+                    Expr::Named(nm) => match nm.target.as_ref() {
+                        Expr::Name(n) => Some(n.id.as_str()),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            }
             let var_name = match (&c.operands[0], &c.operands[1]) {
-                (Expr::Name(n), Expr::NoneLiteral(_)) => Some(n.id.as_str()),
-                (Expr::NoneLiteral(_), Expr::Name(n)) => Some(n.id.as_str()),
+                (lhs, Expr::NoneLiteral(_)) => unwrap_name(lhs),
+                (Expr::NoneLiteral(_), rhs) => unwrap_name(rhs),
                 _ => None,
             };
             let Some(vname) = var_name else {
@@ -126,7 +136,11 @@ pub fn extract_narrowing(expr: &Expr, env: &TypeEnv) -> NarrowingFacts {
             if !is_isinstance || c.arguments.args.len() != 2 {
                 return NarrowingFacts::default();
             }
-            let Expr::Name(var_n) = &c.arguments.args[0] else {
+            let target_expr = match &c.arguments.args[0] {
+                Expr::Named(nm) => nm.target.as_ref(),
+                other => other,
+            };
+            let Expr::Name(var_n) = target_expr else {
                 return NarrowingFacts::default();
             };
             let vname = var_n.id.as_str();

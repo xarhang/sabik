@@ -455,11 +455,15 @@ def _pys_list_to_slice(obj, slice_cls, expected_kind):
             match &spec.ret {
                 NativeType::VecI64 => {
                     out.push_str("            if _res.len == 0 or not _res.data: return []\n");
-                    out.push_str("            return list((_pys_ct.c_int64 * _res.len).from_address(_res.data))\n");
+                    out.push_str("            _a = _pys_arr_t(\"q\")\n");
+                    out.push_str("            _a.frombytes((_pys_ct.c_char * (_res.len * 8)).from_address(_res.data))\n");
+                    out.push_str("            return _a.tolist()\n");
                 }
                 NativeType::VecF64 => {
                     out.push_str("            if _res.len == 0 or not _res.data: return []\n");
-                    out.push_str("            return list((_pys_ct.c_double * _res.len).from_address(_res.data))\n");
+                    out.push_str("            _a = _pys_arr_t(\"d\")\n");
+                    out.push_str("            _a.frombytes((_pys_ct.c_char * (_res.len * 8)).from_address(_res.data))\n");
+                    out.push_str("            return _a.tolist()\n");
                 }
                 NativeType::VecU8 => {
                     out.push_str("            if _res.len == 0 or not _res.data: return b\"\"\n");

@@ -51,20 +51,20 @@ In practice, Sabik does not try to replace `uv`, `PyTorch`, or `FastAPI`, nor do
 ## Benchmarks
 
 Reproducible locally with `python3 benchmarks/bench.py` after building the release binary.
-Measured on Linux `x86_64` (AVX2) against `CPython 3.14.4` (warm `.pys` cache):
+Measured on Linux `x86_64` (AVX2) against `CPython 3.14.4` (warm `.pys` cache, comparing `ctypes` fallback w/ `array.frombytes().tolist()` and CPython C-API `METH_FASTCALL` via `Python.h` 3.14.4):
 
-| Workload | CPython 3.14.4 | `sabik run` (warm cache) | Speedup |
-|---|---:|---:|---:|
-| `sum_sq` (checked `int64` loop, 2M) | `142.36 ms` | `0.83 ms` | `171.5x` |
-| `par_sum_sq` (`par_range` multi-thread, 2M) | `127.54 ms` | `0.77 ms` | `165.6x` |
-| `dot_f64` (`f64_array` buffer, 2M) | `169.41 ms` | `2.69 ms` | `63.0x` |
-| `struct_loop` (`interface Point` loop, 2M) | `402.06 ms` | `2.26 ms` | `177.9x` |
-| `bytes_xor` (`bytes`/`bytearray` return, 500K) | `33.29 ms` | `0.95 ms` | `35.0x` |
-| `tuple_stats` (2M → 3-tuple return) | `140.99 ms` | `2.45 ms` | `57.5x` |
-| `list_comp` (500K even sq → `list[int]`) | `31.37 ms` | `45.98 ms` | `0.7x` |
-| `50k x dot_f64[64]` (small-call FFI) | `249.62 ms` | `207.32 ms` | `1.2x` |
+| Workload | CPython 3.14.4 | `ctypes` (`SABIK_NO_CAPI=1`) | `METH_FASTCALL` | Speedup (FASTCALL) |
+|---|---:|---:|---:|---:|
+| `sum_sq` (checked `int64` loop, 2M) | `152.91 ms` | `0.84 ms` (`182.0x`) | `0.79 ms` | **`193.6x`** |
+| `par_sum_sq` (`par_range` multi-thread, 2M) | `157.98 ms` | `1.09 ms` (`144.9x`) | `0.83 ms` | **`190.3x`** |
+| `dot_f64` (`f64_array` buffer, 2M) | `194.37 ms` | `4.56 ms` (`42.6x`) | `2.97 ms` | **`65.4x`** |
+| `struct_loop` (`interface Point` loop, 2M) | `508.84 ms` | `2.30 ms` (`221.2x`) | `2.21 ms` | **`230.2x`** |
+| `bytes_xor` (`bytes`/`bytearray` return, 500K) | `45.70 ms` | `0.99 ms` (`46.2x`) | `0.64 ms` | **`71.4x`** |
+| `tuple_stats` (2M → 3-tuple return) | `201.51 ms` | `2.54 ms` (`79.3x`) | `2.38 ms` | **`84.7x`** |
+| `list_comp` (500K even sq → `list[int]`) | `47.89 ms` | `9.43 ms` (`5.1x`) | `8.65 ms` | **`5.5x`** |
+| `50k x dot_f64[64]` (small-call FFI) | `276.69 ms` | `212.76 ms` (`1.3x`) | `11.21 ms` | **`24.7x`** |
 
-Note: These benchmarks measure pure CPU-bound loops where C++20 codegen applies (benchmark host lacked `Python.h`, so the `ctypes.CDLL` fallback with the `array.array` fast-path ran; hosts with `Python.h` load the C-API `METH_FASTCALL` module directly, avoiding `list(...)` boxing overhead on `list_comp` returns where `ctypes` took `45.98 ms`). First-run cold compilation invokes `g++`/`clang++` in parallel per uncached region. I/O-bound, database, or dynamic Python workloads run at normal CPython speed.
+Note: These benchmarks measure pure CPU-bound loops where C++20 codegen applies. Hosts with `Python.h` (or `SABIK_PYTHON_INCLUDE`) automatically load the CPython C-API `METH_FASTCALL` module (`PyInit_*`, `24.7x` on small calls vs `1.3x` for `ctypes`); hosts without `Python.h` fall back cleanly to `ctypes.CDLL` using fast `array.frombytes(...).tolist()` boxing (`list_comp` improved from `45.98 ms` → `9.43 ms`). I/O-bound, database, or dynamic Python workloads run at normal CPython speed.
 
 ---
 

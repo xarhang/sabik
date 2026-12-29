@@ -113,7 +113,7 @@ Qualifying pure functions with numeric or byte loops compile to cached C++20 sha
 | `sabik lsp` | Start 12-capability incremental stdio LSP | — |
 | `sabik mcp` | Start 6-tool stdio MCP JSON-RPC server | — |
 
-Environment variables: `SABIK_NO_CXX`/`PYS_NO_CXX`, `SABIK_NO_CAPI`, `SABIK_CXX`/`PYS_CXX`, `SABIK_CACHE_DIR`/`PYS_CACHE_DIR`, `PYO3_PYTHON`, `VIRTUAL_ENV`, `PYTHONPATH`, `SABIK_FUZZ_SCALE`, `SABIK_FUZZ_SEED`, `SABIK_FUZZ_POC_DIR`.
+Environment variables: `SABIK_NO_CXX`/`PYS_NO_CXX`, `SABIK_NO_CAPI`, `SABIK_PYTHON_INCLUDE` (colon/semicolon-separated `Python.h` include dirs, e.g. `<inc>/python3.14:<inc>`), `SABIK_CXX`/`PYS_CXX`, `SABIK_CACHE_DIR`/`PYS_CACHE_DIR`, `PYO3_PYTHON`, `VIRTUAL_ENV`, `PYTHONPATH`, `SABIK_FUZZ_SCALE`, `SABIK_FUZZ_SEED`, `SABIK_FUZZ_POC_DIR`.
 
 ---
 

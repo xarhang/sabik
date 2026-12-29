@@ -12,36 +12,55 @@ use std::sync::OnceLock;
 static BUILD_NONCE: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(unix)]
-fn detect_python_include_dir() -> Option<PathBuf> {
+fn detect_python_include_dirs() -> Vec<PathBuf> {
     if std::env::var("SABIK_NO_CAPI").as_deref() == Ok("1") {
-        return None;
+        return Vec::new();
     }
-    static INC: OnceLock<Option<PathBuf>> = OnceLock::new();
+    if let Ok(raw) = std::env::var("SABIK_PYTHON_INCLUDE") {
+        let dirs: Vec<PathBuf> = std::env::split_paths(&raw)
+            .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+            .collect();
+        if dirs.iter().any(|d| d.join("Python.h").is_file()) {
+            return dirs;
+        }
+        return Vec::new();
+    }
+    static INC: OnceLock<Vec<PathBuf>> = OnceLock::new();
     INC.get_or_init(|| {
         let py = std::env::var("PYO3_PYTHON").unwrap_or_else(|_| "python3".to_string());
-        let out = Command::new(&py)
+        let out = match Command::new(&py)
             .args([
                 "-c",
-                "import sysconfig; print(sysconfig.get_path('include') or '')",
+                "import sysconfig; print(sysconfig.get_path('include') or ''); print(sysconfig.get_path('platinclude') or '')",
             ])
             .output()
-            .ok()?;
-        if !out.status.success() {
-            return None;
+        {
+            Ok(o) if o.status.success() => o,
+            _ => return Vec::new(),
+        };
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let p = PathBuf::from(trimmed);
+            if p.is_dir() && !dirs.contains(&p) {
+                dirs.push(p);
+            }
         }
-        let dir = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-        if dir.join("Python.h").is_file() {
-            Some(dir)
+        if dirs.iter().any(|d| d.join("Python.h").is_file()) {
+            dirs
         } else {
-            None
+            Vec::new()
         }
     })
     .clone()
 }
 
 #[cfg(not(unix))]
-fn detect_python_include_dir() -> Option<PathBuf> {
-    None
+fn detect_python_include_dirs() -> Vec<PathBuf> {
+    Vec::new()
 }
 
 #[derive(Debug, Clone)]
@@ -123,8 +142,8 @@ pub fn compile_or_load_region(
         .map(|c| c.id.as_str())
         .unwrap_or("prebuilt-only");
 
-    let py_include = detect_python_include_dir();
-    let capi_tag = if py_include.is_some() {
+    let py_includes = detect_python_include_dirs();
+    let capi_tag = if !py_includes.is_empty() {
         "capi"
     } else {
         "nocapi"
@@ -194,9 +213,11 @@ pub fn compile_or_load_region(
     if cfg!(windows) {
         cmd.arg("-static-libgcc").arg("-static-libstdc++");
     }
-    if let Some(ref inc_dir) = py_include {
-        cmd.arg("-DSABIK_HAS_PYTHON_H")
-            .arg(format!("-I{}", inc_dir.display()));
+    if !py_includes.is_empty() {
+        cmd.arg("-DSABIK_HAS_PYTHON_H");
+        for inc_dir in &py_includes {
+            cmd.arg(format!("-I{}", inc_dir.display()));
+        }
         if cfg!(target_os = "macos") {
             cmd.arg("-undefined").arg("dynamic_lookup");
         }
