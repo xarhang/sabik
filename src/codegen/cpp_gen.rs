@@ -1989,21 +1989,21 @@ static PyObject* _sabik_fc_{c_symbol}(PyObject* /*self*/, {args_param}, Py_ssize
         match p.ty {
             NativeType::I64 => {
                 s.push_str(&format!(
-                    "    if (!PyLong_Check(args[{i}])) {{ Py_RETURN_NOTIMPLEMENTED; }}\n    int _ovf_{i} = 0;\n    long long _a_{i} = PyLong_AsLongLongAndOverflow(args[{i}], &_ovf_{i});\n    if (_ovf_{i} != 0 || PyErr_Occurred()) {{ PyErr_Clear(); Py_RETURN_NOTIMPLEMENTED; }}\n"
+                    "    if (!PyLong_CheckExact(args[{i}]) && !PyBool_Check(args[{i}])) {{ Py_RETURN_NOTIMPLEMENTED; }}\n    int _ovf_{i} = 0;\n    long long _a_{i} = PyLong_AsLongLongAndOverflow(args[{i}], &_ovf_{i});\n    if (_ovf_{i} != 0 || PyErr_Occurred()) {{ PyErr_Clear(); Py_RETURN_NOTIMPLEMENTED; }}\n"
                 ));
                 call_args.push(format!("static_cast<int64_t>(_a_{i})"));
             }
             NativeType::F64 => {
                 s.push_str(&format!(
-                    "    double _a_{i} = PyFloat_AsDouble(args[{i}]);\n    if (PyErr_Occurred()) {{ PyErr_Clear(); Py_RETURN_NOTIMPLEMENTED; }}\n"
+                    "    if (!PyFloat_CheckExact(args[{i}]) && !PyLong_CheckExact(args[{i}])) {{ Py_RETURN_NOTIMPLEMENTED; }}\n    double _a_{i} = PyFloat_AsDouble(args[{i}]);\n    if (PyErr_Occurred()) {{ PyErr_Clear(); Py_RETURN_NOTIMPLEMENTED; }}\n"
                 ));
                 call_args.push(format!("_a_{i}"));
             }
             NativeType::Bool => {
                 s.push_str(&format!(
-                    "    int _a_{i} = PyObject_IsTrue(args[{i}]);\n    if (_a_{i} < 0) {{ PyErr_Clear(); Py_RETURN_NOTIMPLEMENTED; }}\n"
+                    "    if (!PyBool_Check(args[{i}])) {{ Py_RETURN_NOTIMPLEMENTED; }}\n    bool _a_{i} = (args[{i}] == Py_True);\n"
                 ));
-                call_args.push(format!("(_a_{i} != 0)"));
+                call_args.push(format!("_a_{i}"));
             }
             NativeType::SliceI64 | NativeType::SliceF64 => {
                 let is_f64 = p.ty == NativeType::SliceF64;
@@ -2042,11 +2042,11 @@ static PyObject* _sabik_fc_{c_symbol}(PyObject* /*self*/, {args_param}, Py_ssize
                 ));
                 if is_f64 {
                     s.push_str(&format!(
-                        "        if (PyBool_Check(_it_{i})) {{ Py_RETURN_NOTIMPLEMENTED; }}\n        double _dv_{i} = PyFloat_AsDouble(_it_{i});\n        if (PyErr_Occurred()) {{ PyErr_Clear(); Py_RETURN_NOTIMPLEMENTED; }}\n        _lv_{i}[static_cast<size_t>(_li_{i})] = _dv_{i};\n    }}\n"
+                        "        if (!PyFloat_CheckExact(_it_{i}) && !PyLong_CheckExact(_it_{i})) {{ Py_RETURN_NOTIMPLEMENTED; }}\n        double _dv_{i} = PyFloat_AsDouble(_it_{i});\n        if (PyErr_Occurred()) {{ PyErr_Clear(); Py_RETURN_NOTIMPLEMENTED; }}\n        _lv_{i}[static_cast<size_t>(_li_{i})] = _dv_{i};\n    }}\n"
                     ));
                 } else {
                     s.push_str(&format!(
-                        "        if (!PyLong_Check(_it_{i})) {{ Py_RETURN_NOTIMPLEMENTED; }}\n        int _lovf_{i} = 0;\n        long long _iv_{i} = PyLong_AsLongLongAndOverflow(_it_{i}, &_lovf_{i});\n        if (_lovf_{i} != 0 || PyErr_Occurred()) {{ PyErr_Clear(); Py_RETURN_NOTIMPLEMENTED; }}\n        _lv_{i}[static_cast<size_t>(_li_{i})] = static_cast<int64_t>(_iv_{i});\n    }}\n"
+                        "        if (!PyLong_CheckExact(_it_{i}) && !PyBool_Check(_it_{i})) {{ Py_RETURN_NOTIMPLEMENTED; }}\n        int _lovf_{i} = 0;\n        long long _iv_{i} = PyLong_AsLongLongAndOverflow(_it_{i}, &_lovf_{i});\n        if (_lovf_{i} != 0 || PyErr_Occurred()) {{ PyErr_Clear(); Py_RETURN_NOTIMPLEMENTED; }}\n        _lv_{i}[static_cast<size_t>(_li_{i})] = static_cast<int64_t>(_iv_{i});\n    }}\n"
                     ));
                 }
                 s.push_str(&format!(
@@ -2057,7 +2057,7 @@ static PyObject* _sabik_fc_{c_symbol}(PyObject* /*self*/, {args_param}, Py_ssize
             NativeType::Struct(ref sh) | NativeType::StructVal(ref sh) => {
                 let is_ptr = matches!(p.ty, NativeType::Struct(_));
                 s.push_str(&format!(
-                    "    if (!PyDict_Check(args[{i}])) {{ Py_RETURN_NOTIMPLEMENTED; }}\n    PysStruct_{sn} _st_{i}{{}};\n",
+                    "    if (!PyDict_CheckExact(args[{i}])) {{ Py_RETURN_NOTIMPLEMENTED; }}\n    PysStruct_{sn} _st_{i}{{}};\n",
                     sn = sh.name
                 ));
                 for (fi, f) in sh.fields.iter().enumerate() {
@@ -2069,17 +2069,17 @@ static PyObject* _sabik_fc_{c_symbol}(PyObject* /*self*/, {args_param}, Py_ssize
                     match f.ty {
                         PysType::Int => {
                             s.push_str(&format!(
-                                "    if (!PyLong_Check(_f_{i}_{fi})) {{ Py_RETURN_NOTIMPLEMENTED; }}\n    int _ovf_{i}_{fi} = 0;\n    long long _fv_{i}_{fi} = PyLong_AsLongLongAndOverflow(_f_{i}_{fi}, &_ovf_{i}_{fi});\n    if (_ovf_{i}_{fi} != 0 || PyErr_Occurred()) {{ PyErr_Clear(); Py_RETURN_NOTIMPLEMENTED; }}\n    _st_{i}.{fn_id} = static_cast<int64_t>(_fv_{i}_{fi});\n"
+                                "    if (!PyLong_CheckExact(_f_{i}_{fi}) && !PyBool_Check(_f_{i}_{fi})) {{ Py_RETURN_NOTIMPLEMENTED; }}\n    int _ovf_{i}_{fi} = 0;\n    long long _fv_{i}_{fi} = PyLong_AsLongLongAndOverflow(_f_{i}_{fi}, &_ovf_{i}_{fi});\n    if (_ovf_{i}_{fi} != 0 || PyErr_Occurred()) {{ PyErr_Clear(); Py_RETURN_NOTIMPLEMENTED; }}\n    _st_{i}.{fn_id} = static_cast<int64_t>(_fv_{i}_{fi});\n"
                             ));
                         }
                         PysType::Float => {
                             s.push_str(&format!(
-                                "    double _fv_{i}_{fi} = PyFloat_AsDouble(_f_{i}_{fi});\n    if (PyErr_Occurred()) {{ PyErr_Clear(); Py_RETURN_NOTIMPLEMENTED; }}\n    _st_{i}.{fn_id} = _fv_{i}_{fi};\n"
+                                "    if (!PyFloat_CheckExact(_f_{i}_{fi}) && !PyLong_CheckExact(_f_{i}_{fi})) {{ Py_RETURN_NOTIMPLEMENTED; }}\n    double _fv_{i}_{fi} = PyFloat_AsDouble(_f_{i}_{fi});\n    if (PyErr_Occurred()) {{ PyErr_Clear(); Py_RETURN_NOTIMPLEMENTED; }}\n    _st_{i}.{fn_id} = _fv_{i}_{fi};\n"
                             ));
                         }
                         PysType::Bool => {
                             s.push_str(&format!(
-                                "    int _fv_{i}_{fi} = PyObject_IsTrue(_f_{i}_{fi});\n    if (_fv_{i}_{fi} < 0) {{ PyErr_Clear(); Py_RETURN_NOTIMPLEMENTED; }}\n    _st_{i}.{fn_id} = (_fv_{i}_{fi} != 0);\n"
+                                "    if (!PyBool_Check(_f_{i}_{fi})) {{ Py_RETURN_NOTIMPLEMENTED; }}\n    _st_{i}.{fn_id} = (_f_{i}_{fi} == Py_True);\n"
                             ));
                         }
                         _ => unreachable!(),
@@ -2120,7 +2120,7 @@ static PyObject* _sabik_fc_{c_symbol}(PyObject* /*self*/, {args_param}, Py_ssize
                 format!("PyLong_FromLongLong(static_cast<long long>(_lv_{i}[static_cast<size_t>(_wb_{i})]))")
             };
             s.push_str(&format!(
-                "    for (Py_ssize_t _wb_{i} = 0; _wb_{i} < _ln_{i}; ++_wb_{i}) {{\n        PyObject* _nv_{i} = {make_obj};\n        if (_nv_{i} == nullptr) return nullptr;\n        if (PyList_SetItem(args[{i}], _wb_{i}, _nv_{i}) < 0) return nullptr;\n    }}\n"
+                "    if (PyList_GET_SIZE(args[{i}]) != _ln_{i}) {{ PyErr_SetString(PyExc_RuntimeError, \"list mutated concurrently during native call\"); return nullptr; }}\n    for (Py_ssize_t _wb_{i} = 0; _wb_{i} < _ln_{i}; ++_wb_{i}) {{\n        PyObject* _nv_{i} = {make_obj};\n        if (_nv_{i} == nullptr) return nullptr;\n        if (PyList_SetItem(args[{i}], _wb_{i}, _nv_{i}) < 0) return nullptr;\n    }}\n"
             ));
         }
     }

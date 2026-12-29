@@ -7,6 +7,17 @@ on:
     - cron: "37 22 * * *"
   workflow_dispatch:
     inputs:
+      target:
+        description: "cargo-fuzz target: all or a single target name"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - fuzz_frontend_fmt
+          - fuzz_codegen_cpp
+          - fuzz_lsp_stateful
+          - fuzz_mcp_jsonrpc
       seconds:
         description: "Seconds per cargo-fuzz target (clamped to 30..2700)"
         required: false
@@ -16,6 +27,11 @@ on:
         description: "Also run deep 5-layer differential/sanitizer suite (SCALE=10)"
         required: false
         default: true
+        type: boolean
+      run_mutation_audit:
+        description: "Also run security/soundness mutation audit (runs Sundays automatically)"
+        required: false
+        default: false
         type: boolean
 
 concurrency:
@@ -28,7 +44,7 @@ permissions:
 jobs:
   cargo-fuzz:
     name: libFuzzer (${{ matrix.target }})
-    if: github.repository == 'xarhang/sabik'
+    if: github.repository == 'xarhang/sabik' && (github.event_name == 'schedule' || inputs.target == '' || inputs.target == 'all' || inputs.target == matrix.target)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -220,10 +236,53 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  mutation-audit:
+    name: Security & Soundness Mutation Audit
+    if: github.repository == 'xarhang/sabik' && (github.event_name == 'schedule' || inputs.run_mutation_audit == true)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check weekly schedule gate (Sundays UTC)
+        id: gate
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$(date -u +%u)" = "7" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Checkout repository (SHA-256)
+        if: steps.gate.outputs.run == 'true'
+        shell: bash
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git fetch --depth 1 origin "${{ github.sha }}"
+          git checkout FETCH_HEAD
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.gate.outputs.run == 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.gate.outputs.run == 'true'
+      - uses: actions/setup-python@v7
+        if: steps.gate.outputs.run == 'true'
+        with:
+          python-version: "3.13"
+      - name: Run mutation audit (--min-score 80)
+        if: steps.gate.outputs.run == 'true'
+        run: python3 scripts/mutation_audit.py --min-score 80 --report fuzz-out/mutation-report.md
+      - name: Upload mutation report on failure
+        if: failure() && steps.gate.outputs.run == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-poc-mutation-audit
+          path: fuzz-out/mutation-report.md
+          if-no-files-found: ignore
+          retention-days: 14
+
   report-findings:
     name: Report verified fuzz findings
-    needs: [cargo-fuzz, deep-five-layer]
-    if: always() && github.repository == 'xarhang/sabik' && (needs.cargo-fuzz.result == 'failure' || needs.deep-five-layer.result == 'failure')
+    needs: [cargo-fuzz, deep-five-layer, mutation-audit]
+    if: always() && github.repository == 'xarhang/sabik' && (needs.cargo-fuzz.result == 'failure' || needs.deep-five-layer.result == 'failure' || needs.mutation-audit.result == 'failure')
     runs-on: ubuntu-latest
     permissions:
       contents: read

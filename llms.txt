@@ -47,7 +47,7 @@ Sabik (`sabik`) is a strict static type checker and hybrid C++20 hot-loop compil
 - `sabik test [path] [--json] [--fuzz]` — contract tests & differential C++20-vs-CPython fuzzer.
 - `sabik explain <file> [--json]` / `sabik inspect <file> --target py|cpp` — tiers, effects & generated code.
 - `sabik context <file[:symbol]> [--json]` / `sabik schema <file> --target mcp|openai|gemini` / `sabik emit-py <file|dir> [--out-dir <dir>]`.
-- `sabik fmt <file> [--check]` / `sabik add <pkg...>` / `sabik build <file> -o <out>` / `sabik init [dir]` / `sabik mcp` / `sabik lsp`.
+- `sabik fmt <file> [--check]` / `sabik watch [dir] [--once]` / `sabik add <pkg...>` / `sabik build <file> -o <out>` / `sabik init [dir]` / `sabik mcp` / `sabik lsp`.
 
 ## Error Codes
 `E001` TypeMismatch · `E002` IncompatibleReassignment · `E003` MissingTypeAnnotation · `E004` InterfaceFieldError · `E005` UndefinedSymbol · `E006` ArityMismatch · `E007` InvalidSubscript · `E008` SyntaxError · `E009` RuntimeValidationError · `E010` ImportResolutionError · `E011` CapabilityViolation · `E012` ParallelSafetyError

@@ -37,7 +37,7 @@ All kernel restrictions are applied inside a forked child process (`pre_exec`) s
 4. **Network isolation (Seccomp-BPF + Landlock):**
    - When `--allow-net` is **omitted**, a Seccomp-BPF filter blocks `socket()` syscalls (preventing TCP, UDP, and UNIX domain sockets) and blocks `ptrace()`.
    - When `--allow-net` is **passed**, Landlock TCP port rules still apply where supported by the host kernel.
-5. **FFI audit hook:** Installs a Python `sys.addaudithook` handler that blocks importing `ctypes` and `cffi`.
+5. **Closure-isolated audit hook:** Installs an immediately-invoked, deleted Python `sys.addaudithook` closure capturing immutable allowlists and real stdlib functions (`realpath`, `fspath`, `O_*` flags) — blocking tampering, symlink write escapes, `ctypes`/`_ctypes`/`cffi`/`_winapi`, subprocess/spawn, `winreg` mutations, and network events when `--allow-net` is omitted.
 
 ### Cross-OS Sandbox Enforcement Matrix
 

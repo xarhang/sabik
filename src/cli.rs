@@ -196,11 +196,144 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Watch a file or directory and re-check incrementally on save
+    Watch {
+        /// File or directory to watch (defaults to current directory)
+        #[arg(default_value = ".")]
+        target: PathBuf,
+        /// Enforce strict `.pys` rules on `.py` files
+        #[arg(long)]
+        strict: bool,
+        /// Polling interval in milliseconds
+        #[arg(long, default_value_t = 300)]
+        interval_ms: u64,
+        /// Run a single check pass and exit immediately (useful for CI/scripts)
+        #[arg(long)]
+        once: bool,
+    },
 }
 
 pub fn run_cli() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
+        Commands::Watch {
+            target,
+            strict,
+            interval_ms,
+            once,
+        } => {
+            let poll = std::time::Duration::from_millis(interval_ms.max(50));
+            let snapshot = |root: &Path| -> std::collections::BTreeMap<
+                PathBuf,
+                (std::time::SystemTime, u64),
+            > {
+                let mut map = std::collections::BTreeMap::new();
+                let files = if root.is_file() {
+                    vec![root.to_path_buf()]
+                } else {
+                    let mut fs = Vec::new();
+                    collect_project_sources(root, strict, &mut fs);
+                    fs.sort();
+                    fs
+                };
+                for fp in files {
+                    if let Ok(meta) = std::fs::metadata(&fp) {
+                        let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+                        map.insert(fp, (mtime, meta.len()));
+                    }
+                }
+                map
+            };
+            let run_pass = |snap: &std::collections::BTreeMap<
+                PathBuf,
+                (std::time::SystemTime, u64),
+            >|
+             -> usize {
+                let mut cache = IncrementalCache::load_default();
+                let mut errs = 0usize;
+                for fp in snap.keys() {
+                    let Ok(src) = std::fs::read_to_string(fp) else {
+                        continue;
+                    };
+                    let key = fp.display().to_string();
+                    let sha = crate::project::cache_db::sha256_hex(src.as_bytes());
+                    let tkey = format!("watch|strict={strict}|{sha}");
+                    let diags = if let Some(prev) = cache.modules.get(&key) {
+                        if prev.source_sha256 == sha && prev.transitive_key == tkey {
+                            prev.diagnostics.clone()
+                        } else {
+                            let res = compile_source(fp, &src, strict);
+                            let (sig, body_h) = res
+                                .hir
+                                .as_ref()
+                                .map(|h| {
+                                    (h.hashes.sig_sha256.clone(), h.hashes.body_sha256.clone())
+                                })
+                                .unwrap_or_default();
+                            cache.modules.insert(
+                                key.clone(),
+                                ModuleCacheRecord {
+                                    source_sha256: sha,
+                                    sig_sha256: sig,
+                                    body_sha256: body_h,
+                                    transitive_key: tkey,
+                                    diagnostics: res.diagnostics.clone(),
+                                },
+                            );
+                            res.diagnostics
+                        }
+                    } else {
+                        let res = compile_source(fp, &src, strict);
+                        let (sig, body_h) = res
+                            .hir
+                            .as_ref()
+                            .map(|h| (h.hashes.sig_sha256.clone(), h.hashes.body_sha256.clone()))
+                            .unwrap_or_default();
+                        cache.modules.insert(
+                            key.clone(),
+                            ModuleCacheRecord {
+                                source_sha256: sha,
+                                sig_sha256: sig,
+                                body_sha256: body_h,
+                                transitive_key: tkey,
+                                diagnostics: res.diagnostics.clone(),
+                            },
+                        );
+                        res.diagnostics
+                    };
+                    let report = CheckReport::new(key, diags);
+                    if report.has_errors() {
+                        errs += 1;
+                        print!("{}", report.format_human(Some(&src)));
+                    }
+                }
+                let _ = cache.save_default();
+                println!(
+                    "[sabik watch] checked {} file(s): {} with error(s)",
+                    snap.len(),
+                    errs
+                );
+                errs
+            };
+
+            let mut prev_snap = snapshot(&target);
+            let errs = run_pass(&prev_snap);
+            if once {
+                return if errs == 0 {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(1)
+                };
+            }
+            loop {
+                std::thread::sleep(poll);
+                let cur_snap = snapshot(&target);
+                if cur_snap != prev_snap {
+                    prev_snap = cur_snap;
+                    run_pass(&prev_snap);
+                }
+            }
+        }
         Commands::Check {
             file,
             json,

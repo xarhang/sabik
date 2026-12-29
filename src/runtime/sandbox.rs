@@ -87,24 +87,79 @@ pub fn execute_in_sandbox(
         allowed_write_strs.push(p.display().to_string());
     }
     let audit_prelude = format!(
-        r#"import sys as _pys_sys, os as _pys_os
-_PYS_BLOCK_NET = {net_block}
-_PYS_ALLOW_WRITES = {allowed_writes:?}
-def _pys_sandbox_audit(event, args):
-    if event in ("ctypes.dlopen", "ctypes.dlsym", "ctypes.set_errno", "ctypes.call_function", "os.system", "subprocess.Popen"):
-        raise PermissionError(f"E011 CapabilityViolation: blocked by sabik sandbox ({{event}})")
-    if event == "import" and args and str(args[0]).split(".")[0] in ("ctypes", "_ctypes", "cffi"):
-        raise PermissionError(f"E011 CapabilityViolation: blocked FFI import '{{args[0]}}' in sandbox")
-    if _PYS_BLOCK_NET and event in ("socket.__new__", "socket.connect", "socket.bind", "urllib.Request"):
-        raise PermissionError(f"E011 CapabilityViolation: blocked network operation ({{event}}) in sandbox")
-    if event == "open" and len(args) >= 2 and isinstance(args[0], (str, bytes)):
-        _mode = str(args[1])
-        if any(_c in _mode for _c in ("w", "a", "x", "+")):
-            _p = args[0].decode("utf-8", "ignore") if isinstance(args[0], bytes) else args[0]
-            _ap = _pys_os.path.abspath(_p)
-            if not any(_ap == _pys_os.path.abspath(_r) or _ap.startswith(_pys_os.path.abspath(_r) + _pys_os.sep) for _r in _PYS_ALLOW_WRITES):
-                raise PermissionError(f"E011 CapabilityViolation: blocked file write outside allowlist ({{_p}})")
-_pys_sys.addaudithook(_pys_sandbox_audit)
+        r#"def _pys_install_sandbox_hook(_block_net, _raw_writes):
+    import sys as _sys, os as _os
+    _realpath = _os.path.realpath
+    _abspath = _os.path.abspath
+    _sep = _os.sep
+    _fspath = _os.fspath
+    _fsdecode = _os.fsdecode
+    _str = str
+    _int = int
+    _isinstance = isinstance
+    _any = any
+    _tuple = tuple
+    _TypeError = TypeError
+    _PermissionError = PermissionError
+    _allow_roots = _tuple(_realpath(_abspath(_r)) for _r in _raw_writes)
+    _write_flags = (
+        getattr(_os, "O_WRONLY", 1)
+        | getattr(_os, "O_RDWR", 2)
+        | getattr(_os, "O_CREAT", 64)
+        | getattr(_os, "O_TRUNC", 512)
+        | getattr(_os, "O_APPEND", 1024)
+    )
+    _blocked_events = _tuple((
+        "ctypes.dlopen", "ctypes.dlsym", "ctypes.set_errno", "ctypes.call_function",
+        "os.system", "os.posix_spawn", "os.exec", "os.fork", "os.forkpty",
+        "subprocess.Popen", "winreg.SetValue", "winreg.DeleteKey", "winreg.DeleteValue",
+    ))
+    _blocked_imports = _tuple(("ctypes", "_ctypes", "cffi", "_winapi"))
+    _net_events = _tuple((
+        "socket.__new__", "socket.connect", "socket.bind", "socket.sendto",
+        "socket.getaddrinfo", "socket.gethostbyname", "urllib.Request", "http.client.connect",
+    ))
+    _fs_write_one = _tuple((
+        "os.remove", "os.rmdir", "os.mkdir", "os.chmod", "os.chown", "os.truncate", "shutil.rmtree",
+    ))
+    _fs_write_two = _tuple((
+        "os.rename", "os.replace", "os.symlink", "os.link", "shutil.copyfile", "shutil.move",
+    ))
+    def _is_write_allowed(_raw):
+        try:
+            _p = _fsdecode(_fspath(_raw))
+        except (_TypeError, ValueError):
+            return False
+        _rp = _realpath(_abspath(_p))
+        for _root in _allow_roots:
+            if _rp == _root or _rp.startswith(_root + _sep):
+                return True
+        return False
+    def _audit(event, args):
+        if event in _blocked_events:
+            raise _PermissionError(f"E011 CapabilityViolation: blocked by sabik sandbox ({{event}})")
+        if event == "import" and args and _str(args[0]).split(".")[0] in _blocked_imports:
+            raise _PermissionError(f"E011 CapabilityViolation: blocked FFI import '{{args[0]}}' in sandbox")
+        if _block_net and event in _net_events:
+            raise _PermissionError(f"E011 CapabilityViolation: blocked network operation ({{event}}) in sandbox")
+        if event == "open" and len(args) >= 2:
+            _mode = args[1]
+            _flags = args[2] if len(args) >= 3 else 0
+            _is_w = (
+                (_isinstance(_mode, _str) and _any(_c in _mode for _c in ("w", "a", "x", "+")))
+                or (_isinstance(_flags, _int) and (_flags & _write_flags) != 0)
+            )
+            if _is_w and not _is_write_allowed(args[0]):
+                raise _PermissionError(f"E011 CapabilityViolation: blocked file write outside allowlist ({{args[0]}})")
+        elif event in _fs_write_one and args:
+            if not _is_write_allowed(args[0]):
+                raise _PermissionError(f"E011 CapabilityViolation: blocked filesystem mutation ({{event}})")
+        elif event in _fs_write_two and args:
+            if not _is_write_allowed(args[0]) or (len(args) >= 2 and not _is_write_allowed(args[1])):
+                raise _PermissionError(f"E011 CapabilityViolation: blocked filesystem mutation ({{event}})")
+    _sys.addaudithook(_audit)
+_pys_install_sandbox_hook({net_block}, {allowed_writes:?})
+del _pys_install_sandbox_hook
 "#,
         net_block = net_block,
         allowed_writes = allowed_write_strs,

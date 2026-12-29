@@ -480,6 +480,15 @@ fn scan_expr(
             }
         }
         Expr::Attribute(a) => {
+            if matches!(
+                a.attr.as_str(),
+                "__subclasses__" | "__globals__" | "__builtins__" | "__code__" | "__closure__"
+            ) {
+                out.insert(EffectKind::DynamicExec);
+                origins
+                    .entry(EffectKind::DynamicExec)
+                    .or_insert_with(|| format!(".{}", a.attr));
+            }
             if let Some(dotted) = expr_dotted_name(expr) {
                 let resolved = resolve_dotted_alias(&dotted, aliases);
                 if resolved == "os.environ" || resolved.starts_with("os.environ.") {
@@ -588,6 +597,23 @@ fn scan_expr(
             scan_expr(&i.body, out, origins, aliases);
             scan_expr(&i.orelse, out, origins, aliases);
         }
+        Expr::Yield(y) => {
+            if let Some(v) = &y.value {
+                scan_expr(v, out, origins, aliases);
+            }
+        }
+        Expr::YieldFrom(yf) => scan_expr(&yf.value, out, origins, aliases),
+        Expr::Slice(sl) => {
+            if let Some(lo) = &sl.lower {
+                scan_expr(lo, out, origins, aliases);
+            }
+            if let Some(hi) = &sl.upper {
+                scan_expr(hi, out, origins, aliases);
+            }
+            if let Some(st) = &sl.step {
+                scan_expr(st, out, origins, aliases);
+            }
+        }
         _ => {}
     }
     let _ = expr.range();
@@ -600,22 +626,58 @@ fn classify_call(
     origins: &mut BTreeMap<EffectKind, String>,
 ) {
     match dotted {
-        "eval" | "exec" | "__import__" => {
+        "eval"
+        | "exec"
+        | "__import__"
+        | "compile"
+        | "globals"
+        | "importlib.import_module"
+        | "builtins.eval"
+        | "builtins.exec"
+        | "builtins.__import__"
+        | "builtins.compile" => {
             out.insert(EffectKind::DynamicExec);
             origins
                 .entry(EffectKind::DynamicExec)
                 .or_insert_with(|| format!("{dotted}()"));
         }
-        "open" => {
-            let mut is_write = false;
+        "getattr" => {
             if let Some(Expr::StringLiteral(sl)) = call.arguments.args.get(1) {
-                let mode = sl.value.to_str();
-                if mode.contains('w')
-                    || mode.contains('a')
-                    || mode.contains('x')
-                    || mode.contains('+')
-                {
-                    is_write = true;
+                if matches!(
+                    sl.value.to_str(),
+                    "open"
+                        | "eval"
+                        | "exec"
+                        | "__import__"
+                        | "compile"
+                        | "system"
+                        | "popen"
+                        | "__subclasses__"
+                        | "__globals__"
+                        | "__builtins__"
+                ) {
+                    out.insert(EffectKind::DynamicExec);
+                    origins
+                        .entry(EffectKind::DynamicExec)
+                        .or_insert_with(|| format!("getattr(..., {:?})", sl.value.to_str()));
+                }
+            }
+        }
+        "open" | "builtins.open" => {
+            let mut is_write = false;
+            let mut is_dynamic_mode = false;
+            if let Some(mode_arg) = call.arguments.args.get(1) {
+                if let Expr::StringLiteral(sl) = mode_arg {
+                    let mode = sl.value.to_str();
+                    if mode.contains('w')
+                        || mode.contains('a')
+                        || mode.contains('x')
+                        || mode.contains('+')
+                    {
+                        is_write = true;
+                    }
+                } else {
+                    is_dynamic_mode = true;
                 }
             }
             for kw in &call.arguments.keywords {
@@ -629,16 +691,29 @@ fn classify_call(
                         {
                             is_write = true;
                         }
+                    } else {
+                        is_dynamic_mode = true;
                     }
                 }
             }
-            let kind = if is_write {
-                EffectKind::FsWrite
+            if is_dynamic_mode {
+                out.insert(EffectKind::FsRead);
+                out.insert(EffectKind::FsWrite);
+                origins
+                    .entry(EffectKind::FsRead)
+                    .or_insert_with(|| "open(dynamic mode)".to_string());
+                origins
+                    .entry(EffectKind::FsWrite)
+                    .or_insert_with(|| "open(dynamic mode)".to_string());
             } else {
-                EffectKind::FsRead
-            };
-            out.insert(kind);
-            origins.entry(kind).or_insert_with(|| "open()".to_string());
+                let kind = if is_write {
+                    EffectKind::FsWrite
+                } else {
+                    EffectKind::FsRead
+                };
+                out.insert(kind);
+                origins.entry(kind).or_insert_with(|| "open()".to_string());
+            }
         }
         "os.getenv" | "os.environ.get" | "os.environ.setdefault" => {
             out.insert(EffectKind::Env);
@@ -646,13 +721,29 @@ fn classify_call(
                 .entry(EffectKind::Env)
                 .or_insert_with(|| format!("{dotted}()"));
         }
-        "os.system" | "os.popen" | "os.execv" | "os.execve" => {
+        "os.system" | "os.popen" | "os.fork" | "os.forkpty" | "os.posix_spawn"
+        | "os.posix_spawnp" => {
             out.insert(EffectKind::Subprocess);
             origins
                 .entry(EffectKind::Subprocess)
                 .or_insert_with(|| format!("{dotted}()"));
         }
-        "os.remove" | "os.unlink" | "os.mkdir" | "os.makedirs" | "os.rename" | "shutil.rmtree" => {
+        _ if dotted.starts_with("os.exec") || dotted.starts_with("os.spawn") => {
+            out.insert(EffectKind::Subprocess);
+            origins
+                .entry(EffectKind::Subprocess)
+                .or_insert_with(|| format!("{dotted}()"));
+        }
+        "os.open" | "os.remove" | "os.unlink" | "os.replace" | "os.mkdir" | "os.makedirs"
+        | "os.rmdir" | "os.rename" | "os.chmod" | "os.chown" | "os.symlink" | "os.link"
+        | "os.truncate" | "shutil.rmtree" | "shutil.copy" | "shutil.copy2" | "shutil.copytree"
+        | "shutil.move" | "sqlite3.connect" => {
+            out.insert(EffectKind::FsWrite);
+            origins
+                .entry(EffectKind::FsWrite)
+                .or_insert_with(|| format!("{dotted}()"));
+        }
+        _ if dotted.starts_with("tempfile.") => {
             out.insert(EffectKind::FsWrite);
             origins
                 .entry(EffectKind::FsWrite)
@@ -675,7 +766,10 @@ fn classify_call(
                 .entry(EffectKind::Net)
                 .or_insert_with(|| format!("{dotted}()"));
         }
-        _ if dotted.starts_with("ctypes.") => {
+        _ if dotted.starts_with("ctypes.")
+            || dotted.starts_with("_ctypes.")
+            || dotted.starts_with("cffi.") =>
+        {
             out.insert(EffectKind::FfiCtypes);
             origins
                 .entry(EffectKind::FfiCtypes)

@@ -1426,6 +1426,13 @@ fn layer5_stateful_lsp_protocol_fuzz() {
             "sabik lsp crashed on malformed header {payload:?}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+        if payload.starts_with(b"Content-Length: 999999999") {
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("oversized LSP message"),
+                "expected 16 MiB Content-Length guard to reject frame, stderr: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 }
 

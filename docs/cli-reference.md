@@ -50,6 +50,15 @@ sabik test [target] [--json] [--fuzz] [--poc-dir <dir>]
 
 ---
 
+## `sabik watch`
+Watch a `.pys` / `.py` file or directory and re-check incrementally on save via `IncrementalCache`.
+
+```bash
+sabik watch [target] [--strict] [--interval-ms <ms>] [--once]
+```
+
+---
+
 ## `sabik explain` & `sabik inspect`
 Inspect compilation decisions and generated code.
 
