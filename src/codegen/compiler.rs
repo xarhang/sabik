@@ -227,9 +227,11 @@ pub fn compile_or_load_region(
     }))
 }
 
-/// Compile or load multiple C++20 regions concurrently using scoped threads,
-/// preserving input region order. Safe because `compile_or_load_region` writes
-/// to unique `pid.seq` temp paths and atomically renames into `libregion.so`.
+/// Compile or load multiple C++20 regions concurrently using a bounded worker pool
+/// (`available_parallelism().clamp(1, 8)`), preserving input region order.
+/// Safe because `compile_or_load_region` writes to unique `pid.seq` temp paths and
+/// atomically renames into `libregion.so`. Bounding workers prevents OOM spikes when
+/// compiling large uncached files with dozens or hundreds of native regions.
 pub fn compile_regions_parallel(
     regions: &[GeneratedCppRegion],
     target_cpu: TargetCpu,
@@ -245,23 +247,35 @@ pub fn compile_regions_parallel(
             })
             .collect();
     }
-    let results: Vec<Option<(crate::codegen::abi::NativeFuncSpec, CompiledArtifact)>> =
-        std::thread::scope(|s| {
-            let handles: Vec<_> = regions
-                .iter()
-                .map(|r| {
-                    s.spawn(move || {
-                        compile_or_load_region(r, target_cpu)
-                            .ok()
-                            .flatten()
-                            .map(|art| (r.spec.clone(), art))
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().ok().flatten())
-                .collect()
-        });
-    results.into_iter().flatten().collect()
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 8)
+        .min(regions.len());
+    let next_idx = std::sync::atomic::AtomicUsize::new(0);
+    let slots: Vec<
+        std::sync::Mutex<Option<(crate::codegen::abi::NativeFuncSpec, CompiledArtifact)>>,
+    > = (0..regions.len())
+        .map(|_| std::sync::Mutex::new(None))
+        .collect();
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| loop {
+                let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if idx >= regions.len() {
+                    break;
+                }
+                let r = &regions[idx];
+                if let Some(art) = compile_or_load_region(r, target_cpu).ok().flatten() {
+                    if let Ok(mut guard) = slots[idx].lock() {
+                        *guard = Some((r.spec.clone(), art));
+                    }
+                }
+            });
+        }
+    });
+    slots
+        .into_iter()
+        .filter_map(|m| m.into_inner().ok().flatten())
+        .collect()
 }

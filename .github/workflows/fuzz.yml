@@ -159,6 +159,8 @@ jobs:
             exit 1
           fi
           echo "No deterministic crash artifact verified; check fuzz.log for infrastructure error."
+          echo "--- tail of fuzz-out/$TARGET/fuzz.log ---"
+          tail -n 60 "fuzz-out/$TARGET/fuzz.log" || true
           exit "${{ steps.run_fuzz.outputs.status }}"
 
       - name: Upload verified PoC artifact
@@ -249,10 +251,11 @@ jobs:
               echo "A fuzz job failed; inspect the [workflow logs](${RUN_URL}) and downloaded artifacts."
             fi
           } > /tmp/sabik-fuzz-issue.md
-          gh label create fuzz-hunter --color d93f0b --description "Verified findings from nightly cargo-fuzz & 5-layer fuzzing" --force || true
-          EXISTING=$(gh issue list --label fuzz-hunter --state open --search "Fuzz-Hunter in:title" --json number --jq '.[0].number // empty')
+          REPO="${{ github.repository }}"
+          gh label create fuzz-hunter -R "$REPO" --color d93f0b --description "Verified findings from nightly cargo-fuzz & 5-layer fuzzing" --force || true
+          EXISTING=$(gh issue list -R "$REPO" --label fuzz-hunter --state open --search "Fuzz-Hunter in:title" --json number --jq '.[0].number // empty')
           if [ -n "$EXISTING" ]; then
-            gh issue comment "$EXISTING" --body-file /tmp/sabik-fuzz-issue.md
+            gh issue comment "$EXISTING" -R "$REPO" --body-file /tmp/sabik-fuzz-issue.md
           else
-            gh issue create --title "$TITLE" --label fuzz-hunter --body-file /tmp/sabik-fuzz-issue.md
+            gh issue create -R "$REPO" --title "$TITLE" --label fuzz-hunter --body-file /tmp/sabik-fuzz-issue.md
           fi

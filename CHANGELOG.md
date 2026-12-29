@@ -14,6 +14,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`METH_FASTCALL` for Scalar `interface` Structs (`cpp_gen.rs`, `bridge.rs`, `compiler.rs`):** Extended CPython C-API `METH_FASTCALL` shims to unpack/repack scalar `interface` dicts via `PyDict_Check` / `PyDict_GetItemString` / `PyDict_New` (with BigInt overflow fallback in both C-API and `ctypes` bridge; cache key bumped `v10` → `v11`), plus `tests/phase6_dogfood_and_vsix.rs` wired onto `macos` and `windows` CI.
 
 ### Fixed
+- **Bounded Parallel C++20 Compilation & Nightly Fuzz Config (`src/codegen/compiler.rs`, `fuzz/sabik.dict`, `.github/workflows/fuzz.yml`):**
+  1. Capped `compile_regions_parallel` to a scoped worker pool of `available_parallelism().clamp(1, 8)` (preventing OOM / `SIGTERM` `exit 143` when cold-compiling large files with 200+ native regions, caught by nightly `deep-five-layer` `SCALE=10`).
+  2. Converted `fuzz/sabik.dict` entries (`\r\n`, `\r`, `\t`, Lao UTF-8, emojis) to strict LLVM `libFuzzer` hex escapes (`\xHH`).
+  3. Added `-R "${{ github.repository }}"` to `gh label`/`gh issue` calls in `fuzz.yml`'s `report-findings` job and printed `fuzz.log` tail on infra failures.
 - **6 Real Bugs Caught by 5-Layer Fuzzing:**
   1. **Cyclic class inheritance stack overflow (`src/frontend/types.rs`, `src/frontend/type_checker.rs`):** Added `visited` cycle guards to `Env::is_subclass`, `Env::lookup_class_method`, `Env::lookup_class_attr`, and `TypeChecker::lookup_method_overloads` (`class A(A):` / mutual cycles previously aborted with `SIGABRT`).
   2. **Formatter trailing `\r` non-idempotency (`src/backend_py/formatter.rs`):** Trimmed trailing `\r` per line alongside spaces/tabs so shuffled CRLF inputs format identically on pass 1 and pass 2.
