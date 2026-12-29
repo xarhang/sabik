@@ -2,23 +2,36 @@
 
 > Concise summary: run `sabik docs --llm` or read `llms.txt`.
 
-Sabik (`sabik`) is a Rust single-binary CLI, strict static type checker, hybrid C++20 hot-loop compiler, and Linux kernel sandbox for Python 3.12+ (parsed with `ruff_python_parser` targeting Python 3.14).
+Sabik (`sabik`) is a Rust single-binary CLI, strict static type checker, hybrid C++20 hot-loop compiler, and cross-OS sandbox for Python 3.12+ (parsed with `ruff_python_parser` targeting Python 3.14).
 
 ---
 
-## 1. File Modes & Opt-In Rules
+## 1. File Modes & Configuration (`sabik.toml`)
 
 - **`.pys` files:** Strict static mode enabled automatically, ergonomic `interface` and `{ key: type }` syntax enabled, auto-imported typing prelude active.
-- **`.py` files:** 100% standard Python compatibility (`sabik check` only enforces strict rules if `# sabik: strict` is near the top of the file or `--strict` is passed). Pure numeric loops in `.py` files can still qualify for C++20 acceleration.
+- **`.py` files:** 100% standard Python compatibility (`sabik check` only enforces strict rules if `# sabik: strict` / `# pys: strict` is in the top 10 lines or `--strict` is passed). Pure numeric loops in `.py` files can still qualify for C++20 acceleration.
+
+`sabik.toml` defaults (falls back to legacy `pys.toml`):
+```toml
+name = "sabik-project"
+python_version = "3.14"
+strict_pys = true
+strict_py = false
+target_cpu = "native"   # "native" or "portable"
+fast_math = false
+extra_paths = []
+```
 
 ---
 
 ## 2. `.pys` Language Syntax & Type System
 
 ### Auto-Imported Prelude (no `from typing import ...` needed in `.pys`)
-`Any`, `Optional`, `Union`, `Callable`, `Final`, `Awaitable`, `Literal`, `Protocol`, `Generic`, `TypeVar`, `NewType`, `Enum`, `StrEnum`, `IntEnum`, `TypedDict`, `i64_array`, `f64_array`, `memoryview`, `bytearray`, `par_range`, `parse_json`, `schema_of`, `@pure`, `@allow`, `@fast_math`.
+`Any`, `Optional`, `Union`, `Callable`, `Final`, `Annotated`, `ClassVar`, `InitVar`, `Awaitable`, `AsyncGenerator`, `AsyncIterable`, `AsyncIterator`, `Generator`, `Iterable`, `Iterator`, `Literal`, `Protocol`, `Generic`, `TypeVar`, `TypeVarTuple`, `Unpack`, `ParamSpec`, `Concatenate`, `Required`, `NotRequired`, `Self`, `TypeGuard`, `TypeIs`, `overload`, `override`, `dataclass_transform`, `NewType`, `Enum`, `StrEnum`, `IntEnum`, `TypedDict`, `dataclass`, `i64_array`, `f64_array`, `memoryview`, `bytearray`, `par_range`, `parse_json`, `schema_of`, `@pure`, `@allow`, `@fast_math`.
 
-### `interface` Declarations
+Python 3.12-safe prelude fallbacks are emitted automatically for `TypeIs`, `override`, and `dataclass_transform`.
+
+### `interface` & Inline Structural Object Types
 ```python
 interface Address:
     city: str
@@ -28,199 +41,121 @@ interface User:
     name: str
     age: int
     addr: Address
-```
-- `interface` is contextually lowered to `class     User` with 0-byte offset shift (preserving exact line/column numbers and allowing `interface: str = "eth0"` as a variable name).
-- Exported as PEP-649-safe `TypedDict` in `sabik emit-py` and lowered to packed C++20 structs (`PysStruct_User`, `PysSliceStruct_User`) in native loops.
 
-### Inline Structural Object Types (including keyword keys)
-```python
 def format_user(u: { name: str, age: int }) -> str:
     return f"{u['name']} ({u['age']})"
 
-def route(msg: { "from": str, "class": str }) -> str:
-    return f"{msg['from']}:{msg['class']}"
+def route(msg: { "from": str, "x-api-key": str }) -> str:
+    return f"{msg['from']}:{msg['x-api-key']}"
 ```
+- `interface` lowers contextually with 0-byte offset shift (`interface: str = "eth0"` remains valid).
+- Non-identifier inline keys emit functional `TypedDict(...)` definitions and never interpolate raw field names into Python f-strings or C++20 identifiers (CWE-94 safe).
 
-### `Literal`, `Generic` / PEP 695, `Protocol`, `@dataclass`, and Multi-File `.pys`
-- **`Literal[...]`:** Checked statically, validated at runtime (`E009`), and emitted as JSON Schema `"enum"`.
-- **`TypeVar("T")` / `Generic` / PEP 695 `def f[T]`:** Inferred and unified across call sites (including Pass-1 `TypeVar` declarations and cross-module imports).
-- **`Protocol`:** Structural conformance checks verifying required methods and attributes on concrete classes.
-- **`@dataclass` & class methods:** Synthesizes typed constructors, tracks inheritance, and checks instance method signatures.
-- **Aliases, `NewType`, `Enum` & Strict Kwargs:** Supports PEP 695 `type Alias = ...`, `NewType("Id", int)`, `Enum`/`StrEnum`/`IntEnum` (with `.name`, `.value`, subtyping), strict keyword arguments (`E006`), and built-in `dict`/`list`/`str`/`set`/`math` return types.
-- **Multi-file `.pys` projects (`examples/multi_file_app/`, `examples/ai_order_pipeline/`):**
-  - Supports relative imports (`from .models import Order`, `from ..shared import Pair`) in both static checking and `sabik run`.
-  - `sabik check <dir>` checks all `.pys` (and strict `.py`) files with cross-module `interface`/`Protocol` stub resolution.
-  - `sabik run main.pys` recursively stages and compiles imported local `.pys` modules (including C++20 native bridges) automatically, with or without `--embedded`.
-  - `sabik emit-py <dir> --out-dir <dir>` exports plain `.py` and `.pyi` files across a directory tree.
-
-### Type Narrowing & `async` / `await`
-```python
-def describe(v: int | str | None) -> str:
-    if v is None:
-        return "none"
-    if isinstance(v, int):
-        return str(v + 1)
-    return v.upper()
-
-async def fetch_score(x: int) -> int:
-    return x * 2
-
-async def main() -> int:
-    val: int = await fetch_score(21)
-    return val
-```
+### Modern Typing, 31 Stdlib Stubs & PEP 561 `.venv`
+- `Annotated[T, ...]`, `ClassVar[T]`, `InitVar[T]`, `@override`, `@dataclass_transform()`, `Final[T]` immutability (`E002`), definite-return checking (incl. exhaustive `match`), flow-sensitive `None`/`isinstance`/`TypeGuard[T]`/`TypeIs[T]`/`assert`/compound narrowing.
+- `@overload` (functions, methods, cross-module), `Self`, `ParamSpec`/`Concatenate`/PEP 695 `def wrap[**P, R]`, `TypeVarTuple`/`Unpack` (`*Ts`), `TypedDict(total=False)` with `Required`/`NotRequired`, `Literal[...]`, `NewType`, `Enum`/`StrEnum`/`IntEnum`, `Protocol`, `@dataclass`, strict kwargs (`E006`).
+- `async def` (`Awaitable[T]`), `async for` (`AsyncIterable[T]`), `async with` (`__aenter__` unwrapping), `AsyncGenerator[Y, S]`.
+- **31 bundled stdlib stubs:** `json`, `math`, `os`, `os.path`, `pathlib`, `re`, `time`, `datetime`, `hashlib`, `sys`, `collections`, `itertools`, `functools`, `asyncio`, `logging`, `csv`, `sqlite3`, `tempfile`, `shutil`, `io`, `uuid`, `decimal`, `base64`, `urllib.parse`, `urllib.request`, `http`, `http.client`, `subprocess`, `dataclasses`, `copy`, `random`.
+- Third-party `.venv`/`venv`/`PYTHONPATH` site-packages follow PEP 561 precedence (`<pkg>-stubs/*.pyi` → `.pyi` → `py.typed` `.py`) with `(path, mtime)` cache and 512 KB cap.
+- Multi-file `.pys` projects support absolute & relative imports (`from .models import Order`), auto-staged on `sabik run` with or without `--embedded`.
 
 ### Runtime Boundary Validation (`parse_json[T]` & `schema_of[T]`)
 ```python
 user: User = parse_json[User](raw_json)
 mapping: dict[str, int] = parse_json[dict[str, int]]('{"a": 1, "b": 2}')
-users: list[User] = parse_json[list[User]](raw_list)
 maybe_user: User | None = parse_json[User | None]("null")
 schema: dict[str, Any] = schema_of[User]()
 ```
-- Internal `.pys` -> `.pys` verified calls skip runtime validation wrappers (`0 ns` internal overhead).
-- Untrusted boundary functions and `parse_json[T]` validate against compile-time schema tables (strictly rejecting `True`/`False` for `int`).
-- In `--embedded` mode, `parse_json` automatically uses Rust `serde_json` (`pys_native.json_loads`).
+- Internal verified `.pys` -> `.pys` calls skip validation wrappers.
+- Strictly rejects `bool` for `int` and non-RFC-8259 `NaN`/`Infinity`/`-Infinity` in both default and `--embedded` modes; avoids silent `serde_json` float widening for `>=19`-digit integers.
 
 ---
 
 ## 3. Static Capability Checking (`@pure` / `@allow`)
 
-Capabilities are verified transitively across the full call graph (`E011`):
+Verified transitively across the call graph (`E011`):
 - Effect kinds: `fs_read`, `fs_write`, `net`, `env`, `subprocess`, `ffi_ctypes`, `dynamic_exec`.
-- `@pure`: allows zero side effects (even transitive calls to `os.getenv`, `open`, `socket`, `eval`, `exec`, `__import__` fail with `E011`).
-- `@allow("fs_read")` / `@allow("fs_read", "env")`: restricts transitive effects strictly to the listed capabilities.
+- Scans `Match`/`Assert`/`Raise`/nested defs/classes/comprehensions/`Lambda`/f-strings/`Yield`/`YieldFrom`/`Slice`/`Compare` operands; tracks local aliases; propagates cross-module effects; treats dynamic `open(p, mode_var)` conservatively as `fs_read` + `fs_write`.
+- Blocks `eval`/`exec`/`compile`/`globals`/`importlib.import_module`/`builtins.*`/dangerous `getattr`, PyJail dunder introspection (`__subclasses__`/`__globals__`/`__builtins__`/`__code__`/`__closure__`), `_ctypes`/`cffi`, `os.open`/`fork`/`posix_spawn`/`exec*`/`spawn*`/`replace`/`rmdir`/`chmod`/`chown`/`symlink`/`link`/`truncate`, `shutil.copy*`/`move`, `sqlite3.connect`, and `tempfile.*` inside `@pure`.
 
 ---
 
 ## 4. Hybrid C++20 Hot-Loop Compiler & Python Parity
 
-Functions qualify for native C++20 compilation (when `g++`, `clang++`, or `zig c++` is available) if they are pure numeric functions with loops over `range(...)`, `par_range(...)`, `i64_array`, `f64_array`, 64-bit C-contiguous `memoryview`/NumPy buffers, ASCII `str`, scalar `interface`, or `list[Interface]` — including `math.*` (`sqrt`, `exp`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `fabs`, `floor`, `ceil`, `pow`, `hypot`), nested loops, and disjoint `out[i] = ...` writes inside `par_range`:
-
-```python
-@pure
-def dot(a: f64_array, b: f64_array) -> float:
-    total: float = 0.0
-    for i in range(len(a)):
-        total = total + a[i] * b[i]
-    return total
-
-def par_sum_sq(n: int) -> int:
-    total: int = 0
-    for i in par_range(n):
-        total += i * i
-    return total
-```
-
-Semantics preserved identically to CPython:
-- **IEEE-754 rounding:** `-ffp-contract=off` by default (unless `@fast_math`).
-- **Negative floor division & modulo:** `-7 // 2 == -4`, `-7 % 2 == 1`, plus Python-exact float `%`.
-- **Banker's rounding:** `round(2.5) == 2`.
-- **Overflow & Traps:** `__builtin_*_overflow` + `abs(INT64_MIN)` + `INT64_MIN // -1` + out-of-range `int(float)` + large `<<` trap back to CPython `int` (arbitrary precision); division by 0, `range(..., 0)`/`int(NaN)`, and out-of-bounds indices raise `ZeroDivisionError`, `ValueError`, and `IndexError` cleanly.
-- **Buffer & UTF-8 Safety:** Bridge checks 1D, `itemsize == 8`, format (`q`/`l`/`d`), `readonly` on mutations, and `c_contiguous`; non-ASCII strings and non-contiguous slices fall back cleanly to Python.
-- **Caching:** Per-region SHA-256 shared libraries cached under `~/.sabik/cache/` via atomic temp+rename publishing.
+Qualifying pure functions with numeric or byte loops compile to cached C++20 shared libraries (`~/.sabik/cache/`, parallel cold build capped to `clamp(1, 8)` workers, cache prefix `v15`):
+- **Inputs:** `int`, `float`, `bool`, ASCII `str`, `bytes`/`bytearray` (`PysSliceU8` zero-copy `uint8_t*` `Py_buffer`, read-only mutation `TypeError`, `0..255` `ValueError` trap), `i64_array`/`f64_array`/`memoryview` (`itemsize=8`, C-contiguous), plain `list[int]`/`list[float]` (with write-back & post-call size check), scalar `interface`, `list[Interface]`.
+- **Returns:** `int`, `float`, `bool`, `None`, scalar `interface`, fixed-arity scalar `tuple[...]` (`1..=8` elements of `int`/`float`/`bool`).
+- **Control flow & math:** `break`/`continue`, ternary, chained cmp, direct `for x in arr:`, extended `math.*`, 2-arg `min`/`max`, nested loops, `par_range` (`+=`, `@fast_math` float `+=`, `min`/`max`, 1D `out[i]`, 2D `out[i * cols + j]`).
+- **Parity & Non-Re-Entrant ABI:** `-ffp-contract=off`, `-7 // 2 == -4`, `-7 % 2 == 1`, `round(2.5) == 2`, `__builtin_*_overflow` + `abs(INT64_MIN)` + `INT64_MIN // -1` BigInt trap, exact non-re-entrant `Py*CheckExact` in `METH_FASTCALL` (`SABIK_NO_CAPI=1` disables) and matching exact `ctypes` guards (`_f{idx}` struct fields), hash-mangled non-ASCII C++20 identifiers (`pys_u_<hash>`), and octal `cpp_string_literal` escaping.
 
 ---
 
-## 5. Complete CLI Reference
+## 5. Complete CLI Reference (18 Commands)
 
 | Command | Purpose | Key Flags |
 | :--- | :--- | :--- |
-| `sabik check <file\|dir>` | Static type & capability check | `--json`, `--fix`, `--stdin --as <path>`, `--strict` |
-| `sabik run <file>` | Hybrid C++20 + Python run (auto-stages local `.pys`) | `--strict`, `--embedded`, `--sandbox` |
-| `sabik test [target]` | Run `test_*.pys`/`test_*.py` | `--json`, `--fuzz` |
+| `sabik check <file\|dir>` | Parallel cached static type & effect check | `--json`, `--format human\|json\|sarif`, `--fix`, `--stdin --as <path>`, `--strict` |
+| `sabik run <file>` | Hybrid C++20 + Python run (auto-stages local `.pys`) | `--strict`, `--embedded`, `--sandbox`, `--allow-*`, `--max-time-ms`, `--max-mem-mb` |
+| `sabik test [target]` | Run `test_*.pys`/`.py` & verified differential fuzzer | `--json`, `--fuzz`, `--poc-dir <dir>` |
+| `sabik watch [target]` | Incremental mtime-polling watcher | `--strict`, `--interval-ms <ms>`, `--once` |
+| `sabik audit <file\|dir>` | Audit transitive static capabilities | `--json` |
+| `sabik migrate <file\|dir>` | Suggest/apply annotations for `.py` → `.pys` | `--write`, `--json` |
 | `sabik explain <file>` | Show execution tiers & effects | `--json` |
 | `sabik inspect <file>` | Print emitted Python or C++20 | `--target py\|cpp` |
 | `sabik context <file[:sym]>` | Extract minimal AST context slice | `--json` |
 | `sabik schema <file>` | Generate tool/output schemas | `--target mcp\|openai\|gemini` |
 | `sabik emit-py <file\|dir>` | Export plain `.py` + `.pyi` | `--out-dir <dir>` |
-| `sabik build <file>` | Bundle standalone executable | `-o <out>`, `--target-cpu portable\|native` |
-| `sabik fmt <file>` | Format `.pys` / `.py` | `--check` |
-| `sabik add <pkgs...>` | Install packages into `.venv` | — |
+| `sabik build <file>` | Bundle standalone executable (`0o700` + SHA-256 `.so`) | `-o <out>`, `--target-cpu portable\|native` |
+| `sabik fmt <file>` | Scanner-aware idempotent formatter | `--check` |
+| `sabik add <pkgs...>` | Install packages into `.venv` (`uv`/`pip`, rejects flags) | — |
 | `sabik init [dir]` | Scaffold config/IDE/MCP/AGENTS | `--force` |
 | `sabik docs` | Print docs for AI agents | `--llm`, `--llm-full` |
-| `sabik lsp` | Start incremental stdio LSP | — |
-| `sabik mcp` | Start stdio MCP JSON-RPC server | — |
+| `sabik lsp` | Start 11-capability incremental stdio LSP | — |
+| `sabik mcp` | Start 6-tool stdio MCP JSON-RPC server | — |
 
-Sandbox flags on `sabik run --sandbox`:
-`--allow-read <path>`, `--allow-write <path>`, `--allow-net`, `--allow-env <VAR>`, `--max-time-ms <ms>` (default `5000`), `--max-mem-mb <mb>` (default `512`).
+Environment variables: `SABIK_NO_CXX`/`PYS_NO_CXX`, `SABIK_NO_CAPI`, `SABIK_CXX`/`PYS_CXX`, `SABIK_CACHE_DIR`/`PYS_CACHE_DIR`, `PYO3_PYTHON`, `VIRTUAL_ENV`, `PYTHONPATH`, `SABIK_FUZZ_SCALE`, `SABIK_FUZZ_SEED`, `SABIK_FUZZ_POC_DIR`.
 
 ---
 
-## 6. AI Coding Agent Workflow & MCP Server (`sabik mcp`)
+## 6. MCP Server (6 Tools) & Pro LSP (11 Capabilities)
 
-Configure `.mcp.json` (generated by `sabik init`):
-```json
-{
-  "mcpServers": {
-    "sabik": {
-      "command": "sabik",
-      "args": ["mcp"]
-    }
-  }
-}
-```
-MCP tools exposed by `sabik mcp`:
-- `check_virtual(virtual_path, content)` — unified Type + Effect + Perf-Tier check without touching disk.
-- `context(file, symbol?)` — returns target source, dependency signatures, and caller blast radius.
-- `schema(file, target)` — exports `mcp` / `openai` / `gemini` JSON Schemas.
-- `run_sandbox(file, allow_net?)` — runs `.pys`/`.py` in an isolated child sandbox.
+### MCP Tools (`sabik mcp`, 16 MiB line limit, CWE-22 path traversal guard, isolated temp dirs)
+- `sabik_check_virtual(path, source, strict?)` — in-RAM unified Type + Effect + Perf-Tier check.
+- `sabik_check_virtual_batch(files: [{path, source}], strict?)` — cross-file check + `upgrade_hints`.
+- `sabik_context(file, symbol?)` — target source, dependency signatures & caller blast radius.
+- `sabik_explain(file)` — execution tiers, marshaling warnings, effects & fallbacks.
+- `sabik_schema(file, target?)` — exports `mcp` / `openai` / `gemini` JSON Schemas.
+- `sabik_sandbox_run(path, source, allow_net?)` — runs snippet in isolated child sandbox.
 
-JSON diagnostic schema (`sabik check <file> --json`):
-```json
-{
-  "status": "error",
-  "file": "app.pys",
-  "diagnostics": [
-    {
-      "line": 10,
-      "column": 12,
-      "severity": "error",
-      "code": "E001",
-      "message": "Type mismatch: expected 'int', got 'str'",
-      "suggested_fix": "...",
-      "fix_patch": { "start_byte": 120, "end_byte": 120, "replacement": ": Any" }
-    }
-  ]
-}
-```
+### LSP Capabilities (`sabik lsp`)
+`publishDiagnostics` (incremental `sig_sha256` invalidation), rich `hover`, `codeAction` (`FixPatch`), local/cross-file `definition`, `completion` (`.`/`[`/`"`/`'`), `documentSymbol`, `signatureHelp` (`(`/` ,`), UTF-16-safe `prepareRename`/`rename`, `formatting` (`sabik fmt`), `inlayHint` (tier + effect badges), and cross-file `references` (`includeDeclaration`).
 
 ---
 
 ## 7. Canonical Error Codes (`E001`–`E012`)
 
 - `E001` `TypeMismatch`: argument, return value, binary op, or `await` type mismatch.
-- `E002` `IncompatibleReassignment`: reassigning a typed variable to an incompatible type.
+- `E002` `IncompatibleReassignment`: reassigning a typed or `Final[T]` variable incompatibly.
 - `E003` `MissingTypeAnnotation`: missing parameter/return type in strict mode (auto-fixable via `--fix`).
 - `E004` `InterfaceFieldError`: missing required field or wrong field type on an `interface`/inline object.
 - `E005` `UndefinedSymbol`: reference to undeclared variable, function, or type.
-- `E006` `ArityMismatch`: wrong number of positional arguments in call.
+- `E006` `ArityMismatch`: wrong positional count, unexpected kwarg, or duplicate arg.
 - `E007` `InvalidSubscript`: invalid key/index on `interface`, inline object, or container.
 - `E008` `SyntaxError`: syntax error reported by Python 3.14 parser.
 - `E009` `RuntimeValidationError`: runtime payload mismatch in `parse_json[T]` or untrusted boundary.
 - `E010` `ImportResolutionError`: imported module or stub could not be resolved.
 - `E011` `CapabilityViolation`: `@pure` or `@allow(...)` function directly/transitively performs disallowed side effect.
-- `E012` `ParallelSafetyError`: `par_range` loop performs shared mutation, unsafe indexing, or non-`@fast_math` float reduction.
+- `E012` `ParallelSafetyError`: `par_range` loop performs shared mutation, top-level `break`, or non-`@fast_math` float reduction.
 
 ---
 
-## 8. Linux Sandbox Threat Model (`sabik run --sandbox`)
+## 8. Fuzzing, Mutation Audit & Cross-OS Sandbox
 
-Inside a forked child process (`pre_exec`) on Linux (`x86_64` / `aarch64`):
-1. `Command::env_clear()` scrubs inherited environment secrets.
-2. `setrlimit` caps `RLIMIT_CPU`, `RLIMIT_AS`, `RLIMIT_FSIZE` (`64 MB`), and `RLIMIT_NOFILE` (`128`).
-3. Landlock LSM restricts filesystem writes and reads (inode-based, blocking symlink escapes).
-4. Seccomp-BPF kills foreign arch / `x32` ABI syscalls, always denies `SYS_ptrace` and `SYS_io_uring_setup`, and denies `SYS_socket` / `SYS_socketpair` unless `--allow-net` is given.
-5. Python `sys.addaudithook` blocks `ctypes`, `_ctypes`, `cffi`, `os.system`, and `subprocess.Popen`.
-Note: Unprivileged syscall filtering (`Seccomp-BPF` + `Landlock`) is Linux-only; macOS applies tightened Seatbelt (`sandbox-exec`, blocks `$HOME`/non-Python exec/network) + `setrlimit` (`CPU`/`FSIZE`/`NOFILE`) + parent RSS/timeout watchdog (`137`/`124`); Windows applies kernel AppContainer (with automatic fallback if host Python lacks ACLs) + Full Job Object (`PROCESS_MEMORY`/`JOB_MEMORY`/`ACTIVE_PROCESS=4`/`UI_RESTRICTIONS`/`KILL_ON_JOB_CLOSE`) + timeout watchdog (`124`), env scrubbing, and enhanced audit hooks.
-
----
-
-## 9. Core Fortification (Layers 1–6)
-
-- **Type Soundness, PEP 561 `.venv` & Stdlib Stubs:** `Final[T]` immutability (`E002`), definite-return checking (including exhaustive `match` statements), flow-sensitive `None`/`isinstance`/`TypeGuard[T]`/`TypeIs[T]`/`assert`/compound (`not`/`and`/`or`) narrowing, `match`/`case` pattern binding and `Enum`/`Literal` exhaustiveness, `@overload` (functions, methods, cross-module), `Self`, `ParamSpec`/`Concatenate`/PEP 695 `def wrap[**P, R]`, `TypedDict(total=False)` with `Required[T]`/`NotRequired[T]`, `tuple[T, ...]`, strict `Callable[[A, B], R]`, dict/list/tuple/starred unpacking, bundled stubs for 15 stdlib modules (`json`, `math`, `os`, `os.path`, `pathlib`, `re`, `time`, `datetime`, `hashlib`, `sys`, `collections`, `itertools`, `functools`, `asyncio`, `random`), and `.venv`/`PYTHONPATH` PEP 561 (`<pkg>-stubs` → `.pyi` → `py.typed` `.py`) stub loading with `(path, mtime)` cache & 512 KB cap.
-- **Zero-Bypass Effects & `par_range`:** Scans `Match`/`Assert`/`Raise`/nested defs/classes/comprehensions/`Lambda`/f-strings, tracks local callable aliases (`f = eval`, `o = open`, `s = os.system`), propagates cross-module imported function effects, recurses `par_range` safety into `While`/`Match`/`With`/`Try`, and catches `outer_vars` overwrites & mutating helper buffer calls (`E012`).
-- **Classes & Functions:** `@property`, `@classmethod`, `@staticmethod`, strict method return checking, variadic `*args: T` / `**kwargs: V`, `SetComp`/`DictComp`/generator element typing, `with` (`__enter__` + `open` `TextIO`/`BinaryIO`), and `except Exc as e:` (single & tuple).
-- **LSP (`sabik lsp`):** Percent-decoded POSIX/Windows URIs, incremental diagnostics, rich `hover` (`def`/`interface`/`class`/`Enum`/vars/params), `documentSymbol`, `signatureHelp`, `prepareRename`/`rename` (incl. open dependents), `codeAction` Quick Fixes from `FixPatch`, local & cross-file `definition`, and `.`/`["`/`prelude` `completion`.
-- **CLI, MCP, Formatter & Bundler:** Parallel incremental `sabik check <dir>` with `--format human|json|sarif` (SARIF 2.1.0), `sabik audit`, `sabik migrate`, `sabik mcp` `sabik_check_virtual_batch`, differential C++20-vs-CPython `sabik test --fuzz`, scanner-aware idempotent `sabik fmt`, and atomic `~/.sabik/runtime/sabik_lib_<sha>.<ext>` multi-file `sabik build`.
-- **Native C++20:** `break`/`continue` (rejects top-level `break` in `par_range`), ternary `a if c else b`, single-eval chained comparisons, direct `for x in arr:`, extended `math.*` (`asin`, `acos`, `atan`, `atan2`, `isnan`, `isinf`, `isfinite`), 2-arg `min`/`max` (`NaN` first-arg parity), parallel `par_range` `min`/`max` and `@fast_math` float `+=` reductions, 2D row-disjoint `out[i * cols + j]` writes, `static inline` helpers taking buffers/`interface` structs, by-value `interface` struct returns, and optional CPython C-API `METH_FASTCALL` (`Py_buffer`, plain `list[int]`/`list[float]`, scalar `interface` structs, + scalars) bindings (`SABIK_NO_CAPI=1` disables; `ctypes.CDLL` fallback includes a direct `array.array` fast-path and `i64` field overflow guards).
+- **Verified Fuzzing & PoC Bundles:** `sabik test --fuzz --poc-dir <dir>` replays failures 2× in isolated subprocesses (`flaky_filtered`) and emits `repro.py` + `verify.sh` + `report.json`.
+- **5-Layer Suite & Soundness Fuzzer:** `tests/phase7_five_layer_fuzz.rs` (dual `g++`/`clang++` `ASan`/`UBSan`/`TSan`, `parse_json` parity, LSP/MCP fuzz) + 60-program property-based strict soundness fuzzer in `tests/phase11_tracks123.rs`.
+- **5 `cargo-fuzz` Targets (`fuzz/`):** `fuzz_frontend_fmt`, `fuzz_codegen_cpp`, `fuzz_lsp_stateful`, `fuzz_mcp_jsonrpc`, `fuzz_transformer_effects`.
+- **Mutation Audit (`scripts/mutation_audit.py`):** 18 isolated security/soundness mutants (`M01`–`M18`), **`18/18 (100.0%)` killed**.
+- **Cross-OS Sandbox (`sabik run --sandbox`):**
+  - **Linux (`x86_64`/`aarch64`):** `env_clear()`, `setrlimit` (`CPU`/`AS`/`FSIZE` 64 MB/`NOFILE` 128), Landlock LSM (inode FS/TCP), Seccomp-BPF (kills foreign arch/`x32`; always denies `ptrace`, `io_uring_setup`, `memfd_create`, `execveat`, `process_vm_readv`/`writev`, `userfaultfd`, `bpf`, `unshare`, `mount`; denies `socket`/`socketpair` unless `--allow-net`), and closure-isolated audit hook.
+  - **macOS:** Tightened Seatbelt (`sandbox-exec`) + `setrlimit` + parent wall-clock (`124`) / RSS (`137`) watchdog + `env_clear` + closure-isolated audit hook.
+  - **Windows:** Kernel AppContainer (w/ fallback) + Full Job Object (`PROCESS_MEMORY`/`JOB_MEMORY`/`ACTIVE_PROCESS=4`/`UI_RESTRICTIONS`/`KILL_ON_JOB_CLOSE`) + timeout watchdog (`124`) + `env_clear` + closure-isolated audit hook.

@@ -4,12 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Documentation — Sabik (sabik)</title>
-  <meta name="description" content="Complete reference for Sabik (sabik): installation, .pys syntax, type checking, C++20 hot-loop compiler, 18 CLI commands, E001-E012 error codes, MCP server, LSP, and cross-OS sandbox security model.">
+  <meta name="description" content="Complete reference for Sabik (sabik): .pys syntax, modern typing, 31 stdlib stubs, C++20 compiler (bytes/list/tuple/struct), 18 CLI commands, sabik.toml, E001-E012 cookbook, MCP 6 tools, Pro LSP, fuzzing, mutation audit, and cross-OS sandbox security model.">
   <link rel="canonical" href="https://xarhang.github.io/sabik/docs/">
+  <link rel="alternate" type="text/plain" href="https://xarhang.github.io/sabik/llms.txt" title="Sabik AI Quick Reference (llms.txt)">
+  <link rel="alternate" type="text/plain" href="https://xarhang.github.io/sabik/llms-full.txt" title="Sabik Complete AI Reference (llms-full.txt)">
   <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg">
   <meta property="og:type" content="article">
   <meta property="og:title" content="Sabik (sabik) Documentation">
-  <meta property="og:description" content="Language guide, C++20 codegen rules, CLI reference, error codes E001-E012, AI MCP/LSP integration, and cross-OS sandbox model.">
+  <meta property="og:description" content="Language guide, C++20 codegen rules, CLI &amp; sabik.toml reference, error cookbook E001-E012, migration guide, MCP/LSP reference, fuzzing &amp; cross-OS sandbox model.">
   <meta property="og:url" content="https://xarhang.github.io/sabik/docs/">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -58,7 +60,9 @@
     <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></symbol>
     <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></symbol>
     <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19h18zM12 10v4M12 16.8v.2"/></symbol>
+    <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.3 2.3-2.4-2.4z"/></symbol>
     <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3v5M12 16v5M3 12h5M16 12h5M12 9l1 2 2 1-2 1-1 2-1-2-2-1 2-1z"/></symbol>
+    <symbol id="i-bug" viewBox="0 0 24 24"><rect x="8" y="8" width="8" height="10" rx="4"/><path d="M9 8V6a3 3 0 0 1 6 0v2M4 13h4M16 13h4M5 8l3 2M19 8l-3 2M5 18l3-2M19 18l-3-2"/></symbol>
     <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l5 5v13H6zM14 3v5h5M9 13h7M9 17h5"/></symbol>
     <symbol id="i-home" viewBox="0 0 24 24"><path d="m3 11 9-8 9 8M6 9v11h12V9"/></symbol>
@@ -83,10 +87,12 @@
         <a class="side-link row" data-sec="language" href="#language"><svg class="ico" style="--c:#38bdf8" aria-hidden="true"><use href="#i-book"/></svg><span>2. .pys Language Guide</span></a>
         <a class="side-link row" data-sec="capabilities" href="#capabilities"><svg class="ico" style="--c:#34d399" aria-hidden="true"><use href="#i-shield"/></svg><span>3. @pure, @allow &amp; par_range</span></a>
         <a class="side-link row" data-sec="cpp20" href="#cpp20"><svg class="ico" style="--c:#f5b942" aria-hidden="true"><use href="#i-cpu"/></svg><span>4. C++20 Compiler &amp; Parity</span></a>
-        <a class="side-link row" data-sec="cli" href="#cli"><svg class="ico" style="--c:#fb923c" aria-hidden="true"><use href="#i-list"/></svg><span>5. CLI Reference (18)</span></a>
-        <a class="side-link row" data-sec="errors" href="#errors"><svg class="ico" style="--c:#fb7185" aria-hidden="true"><use href="#i-alert"/></svg><span>6. Error Codes (E001–E012)</span></a>
-        <a class="side-link row" data-sec="ai" href="#ai"><svg class="ico" style="--c:#f5b942" aria-hidden="true"><use href="#i-spark"/></svg><span>7. AI Agent &amp; MCP</span></a>
-        <a class="side-link row" data-sec="sandbox" href="#sandbox"><svg class="ico" style="--c:#fb923c" aria-hidden="true"><use href="#i-lock"/></svg><span>8. Sandbox Security Model</span></a>
+        <a class="side-link row" data-sec="cli" href="#cli"><svg class="ico" style="--c:#fb923c" aria-hidden="true"><use href="#i-list"/></svg><span>5. CLI, Config &amp; Env</span></a>
+        <a class="side-link row" data-sec="errors" href="#errors"><svg class="ico" style="--c:#fb7185" aria-hidden="true"><use href="#i-alert"/></svg><span>6. Error Codes &amp; Fixes</span></a>
+        <a class="side-link row" data-sec="cookbook" href="#cookbook"><svg class="ico" style="--c:#38bdf8" aria-hidden="true"><use href="#i-wrench"/></svg><span>7. Migration &amp; Cookbook</span></a>
+        <a class="side-link row" data-sec="ai" href="#ai"><svg class="ico" style="--c:#f5b942" aria-hidden="true"><use href="#i-spark"/></svg><span>8. AI Agent, MCP &amp; LSP</span></a>
+        <a class="side-link row" data-sec="fuzzing" href="#fuzzing"><svg class="ico" style="--c:#c084fc" aria-hidden="true"><use href="#i-bug"/></svg><span>9. Fuzzing &amp; Mutation Audit</span></a>
+        <a class="side-link row" data-sec="sandbox" href="#sandbox"><svg class="ico" style="--c:#fb923c" aria-hidden="true"><use href="#i-lock"/></svg><span>10. Sandbox Security Model</span></a>
       </div>
       <nav id="docs-toc-wrap" class="toc-wrap" aria-label="On this page" hidden></nav>
       <div class="group aside-links">
@@ -103,169 +109,407 @@
       <section id="positioning" class="docs-section">
         <h2>0. Positioning &amp; When to Use Sabik</h2>
         <p><code>Sabik</code> is a TypeScript-style strict Python superset (<code>.pys</code>) and shared-HIR (<code>HirModule</code>) toolchain built for <strong>AI engineering teams and Python compute modules</strong>. It runs alongside your existing <code>.venv</code>, <code>uv</code>, NumPy, PyTorch, and FastAPI setup with zero lock-in (<code>sabik emit-py</code> exports plain <code>.py</code> + <code>.pyi</code> files at any time).</p>
-        <ul>
-          <li><strong>Use <code>.pys</code> when:</strong> you want strict static checking, <code>interface</code> structs shared across static checks / <code>parse_json[T]</code> / LLM tool schemas (<code>sabik schema</code>), BigInt-safe C++20 struct loops, <code>@pure</code> capability contracts, in-RAM AI checks (<code>sabik mcp</code>), or <code>&lt;5ms</code> Linux sandbox execution (<code>sabik run --sandbox</code>).</li>
-          <li><strong>Keep standard <code>.py</code> when:</strong> you are running existing scripts or I/O-bound framework code (Django/FastAPI handlers); <code>sabik run</code> executes standard <code>.py</code> unchanged at CPython speed.</li>
-          <li><strong>Not intended as:</strong> a blanket JIT for untyped legacy frameworks, a replacement for <code>uv</code>/PyPI, or a GPU kernel compiler replacing CUDA/PyTorch/Mojo.</li>
-        </ul>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Workload</th><th>Recommended Mode</th><th>What Sabik Provides</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Compute kernels, binary parsers, feature extraction</td><td><code>.pys</code> + <code>@pure</code></td><td>Strict checks, zero-copy C++20 loops (<code>bytes</code>/<code>bytearray</code>/<code>f64_array</code>/<code>list</code>/<code>interface</code>), BigInt overflow trap</td></tr>
+              <tr><td>AI tool schemas &amp; untrusted JSON APIs</td><td><code>.pys</code> + <code>interface</code></td><td>One definition driving static checks, zero-cost internal calls, <code>parse_json[T]</code>, and <code>sabik schema</code></td></tr>
+              <tr><td>Untrusted / LLM-generated script execution</td><td><code>sabik run --sandbox</code></td><td>Scrubbed env, Landlock + Seccomp-BPF (Linux), Seatbelt (macOS), AppContainer/Job Object (Windows)</td></tr>
+              <tr><td>Existing Django / FastAPI / I/O glue</td><td>Standard <code>.py</code></td><td>100% unmodified CPython execution; opt into strict checks gradually via <code># sabik: strict</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="callout">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+          <div><strong>Non-goals:</strong> Sabik is not a blanket JIT for untyped legacy frameworks, not a replacement for <code>uv</code>/PyPI dependency resolution, and not a GPU kernel compiler replacing CUDA/PyTorch.</div>
+        </div>
       </section>
 
       <section id="install" class="docs-section">
         <h2>1. Installation &amp; Editor Setup</h2>
-        <p>Standalone wheels and release archives are built with <code>--no-default-features</code> (zero <code>libpython</code> dependency), so one binary works across Python 3.12–3.15. Optionally, <code>g++</code>, <code>clang++</code>, or <code>zig c++</code> enables native C++20 loop compilation (otherwise Sabik falls back cleanly to Python).</p>
-        <pre data-lang="bash" data-title="Install Sabik (PyPI / uv / One-liner / Cargo)" data-copy><code># Recommended (PyPI)
+        <h3 id="install-pypi">Install Sabik Binary (PyPI / uv / One-liner / Cargo)</h3>
+        <p>Standalone wheels and release archives are built with <code>--no-default-features</code> (zero <code>libpython</code> dependency), so one binary works across Python 3.12–3.15. Optionally install <code>g++</code>, <code>clang++</code>, or <code>zig c++</code> for native C++20 loop compilation (otherwise Sabik falls back cleanly to CPython).</p>
+        <pre data-lang="bash" data-title="Install Sabik" data-copy><code># Recommended (PyPI)
 pip install sabik
 # or:
 uv tool install sabik
 
-# One-liner (Linux / macOS)
+# One-liner (Linux / macOS) — downloads binary &amp; verifies SHA-256
 curl -fsSL https://raw.githubusercontent.com/xarhang/sabik/main/install.sh | sh
 
 # One-liner (Windows PowerShell)
 # irm https://raw.githubusercontent.com/xarhang/sabik/main/install.ps1 | iex
 
-# Build from source via crates.io (use --no-default-features for zero libpython link)
+# Build from source via crates.io (standalone, zero libpython link)
+cargo install sabik --no-default-features
+
+# Optional: embedded PyO3 mode (in-process CPython + Rust serde_json fast-path)
 cargo install sabik</code></pre>
 
-        <h3 id="install-vscode">VS Code / Cursor Extension (Syntax + Live LSP)</h3>
-        <p>A zero-dependency extension lives under <code>editors/vscode/</code>. No <code>npm install</code> is required—install the packaged <code>.vsix</code> from GitHub Releases (or build it with <code>python3 scripts/package_vsix.py --out dist/</code>) and reload your editor to get <code>.pys</code> highlighting, live error diagnostics, Quick Fix code actions, Go to Definition (local &amp; cross-file), formatting, inlay hints, cross-file references, auto-complete, and execution-tier hover via <code>sabik lsp</code>:</p>
-        <pre data-lang="bash" data-title="Install VS Code extension (.vsix)" data-copy><code>code --install-extension sabik-vscode-0.1.3.vsix
-# Or build locally (Python stdlib only):
+        <h3 id="install-vscode">VS Code / Cursor Extension (<code>.vsix</code> + Pro LSP)</h3>
+        <p>A zero-dependency extension lives under <code>editors/vscode/</code> (no <code>npm install</code> needed). Install the packaged <code>.vsix</code> from GitHub Releases or build it locally with Python's stdlib packager:</p>
+        <pre data-lang="bash" data-title="Install VS Code / Cursor extension" data-copy><code>code --install-extension sabik-vscode-0.1.3.vsix
+# Or build locally (zero dependencies):
 python3 scripts/package_vsix.py --out dist/</code></pre>
-        <p>If <code>sabik</code> is not on your shell <code>PATH</code>, set <code>"sabik.lsp.path": "/path/to/sabik"</code> in your editor settings.</p>
+        <p>If <code>sabik</code> is not on your shell <code>PATH</code>, set <code>"sabik.lsp.path": "/path/to/sabik"</code> in your editor settings. The extension enables syntax highlighting, live diagnostics, Quick Fix code actions, rich hover, <code>documentSymbol</code>, <code>signatureHelp</code>, <code>prepareRename</code>/<code>rename</code>, document formatting, execution-tier inlay hints, and cross-file references.</p>
+
+        <h3 id="install-init">Project Scaffolding (<code>sabik init</code>)</h3>
+        <p>Bootstrap a repository in one step. <code>sabik init</code> creates <code>sabik.toml</code>, <code>.vscode/settings.json</code>, <code>.mcp.json</code> (for AI agents), and <code>AGENTS.md</code>:</p>
+        <pre data-lang="bash" data-title="Initialize a Sabik project" data-copy><code>sabik init .
+sabik check . --format human</code></pre>
       </section>
 
       <section id="language" class="docs-section">
         <h2>2. <code>.pys</code> Language Guide</h2>
-        <p><code>.pys</code> files enable strict static checking and ergonomic structural types by default. Standard <code>.py</code> files run with full legacy compatibility and can opt into strict mode with <code># sabik: strict</code> on line 1 or <code>--strict</code>.</p>
+        <p><code>.pys</code> files enable strict static checking and ergonomic structural types by default. Standard <code>.py</code> files run with full legacy compatibility and can opt into strict mode with <code># sabik: strict</code> (or <code># pys: strict</code>) within the top 10 lines, or via <code>--strict</code>.</p>
 
-        <h3 id="language-prelude">Auto-Imported Prelude (no imports required in <code>.pys</code>)</h3>
-        <p><code>Any</code>, <code>Optional</code>, <code>Union</code>, <code>Callable</code>, <code>Final</code>, <code>Annotated</code>, <code>ClassVar</code>, <code>InitVar</code>, <code>Awaitable</code>, <code>AsyncGenerator</code>, <code>AsyncIterable</code>, <code>Literal</code>, <code>Protocol</code>, <code>Generic</code>, <code>TypeVar</code>, <code>TypeVarTuple</code>, <code>Unpack</code>, <code>ParamSpec</code>, <code>Concatenate</code>, <code>Required</code>, <code>NotRequired</code>, <code>Self</code>, <code>TypeGuard</code>, <code>TypeIs</code>, <code>overload</code>, <code>override</code>, <code>dataclass_transform</code>, <code>NewType</code>, <code>Enum</code>, <code>StrEnum</code>, <code>IntEnum</code>, <code>TypedDict</code>, <code>i64_array</code>, <code>f64_array</code>, <code>memoryview</code>, <code>bytearray</code>, <code>par_range</code>, <code>parse_json</code>, <code>schema_of</code>, <code>@pure</code>, <code>@allow</code>, <code>@fast_math</code>.</p>
+        <h3 id="language-prelude">Auto-Imported Prelude (No Imports Needed in <code>.pys</code>)</h3>
+        <p>All 43 typing, buffer, and contract helpers below are available automatically inside <code>.pys</code> modules and preserved cleanly on Python 3.12+ (with runtime fallbacks for <code>TypeIs</code>, <code>override</code>, and <code>dataclass_transform</code>):</p>
+        <p><code>Any</code>, <code>Optional</code>, <code>Union</code>, <code>Callable</code>, <code>Final</code>, <code>Annotated</code>, <code>ClassVar</code>, <code>InitVar</code>, <code>Awaitable</code>, <code>AsyncGenerator</code>, <code>AsyncIterable</code>, <code>AsyncIterator</code>, <code>Generator</code>, <code>Iterable</code>, <code>Iterator</code>, <code>Literal</code>, <code>Protocol</code>, <code>Generic</code>, <code>TypeVar</code>, <code>TypeVarTuple</code>, <code>Unpack</code>, <code>ParamSpec</code>, <code>Concatenate</code>, <code>Required</code>, <code>NotRequired</code>, <code>Self</code>, <code>TypeGuard</code>, <code>TypeIs</code>, <code>overload</code>, <code>override</code>, <code>dataclass_transform</code>, <code>NewType</code>, <code>Enum</code>, <code>StrEnum</code>, <code>IntEnum</code>, <code>TypedDict</code>, <code>dataclass</code>, <code>i64_array</code>, <code>f64_array</code>, <code>memoryview</code>, <code>bytearray</code>, <code>par_range</code>, <code>parse_json</code>, <code>schema_of</code>, <code>@pure</code>, <code>@allow</code>, <code>@fast_math</code>.</p>
 
         <h3 id="language-interfaces"><code>interface</code> &amp; Inline Object Types</h3>
-        <pre data-lang="pys" data-title="interfaces.pys" data-lines="true" data-copy><code>interface User:
+        <pre data-lang="pys" data-title="interfaces.pys" data-lines="true" data-copy><code>interface Address:
+    city: str
+    zip: str | None = None
+
+interface User:
     name: str
     age: int
+    addr: Address
     email: str | None = None
 
-def format_user(u: { name: str, age: int }) -&gt; str:
+def format_user(u: { name: str, age: int }) -> str:
     return f"{u['name']} ({u['age']})"
 
-# Quoted keys work cleanly for Python reserved keywords:
-def route(msg: { "from": str, "class": str }) -&gt; str:
-    return f"{msg['from']}:{msg['class']}"</code></pre>
+# Quoted keys work cleanly for Python reserved keywords and punctuation:
+def route(msg: { "from": str, "x-api-key": str }) -> str:
+    return f"{msg['from']}:{msg['x-api-key']}"</code></pre>
         <div class="callout">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
-          <div><code>interface</code> is a contextual statement keyword lowered with 0-byte offset shift, so using <code>interface</code> as a regular variable name (<code>interface: str = "eth0"</code>) remains valid.</div>
+          <div><code>interface</code> is a contextual statement keyword lowered with 0-byte offset shift, so using <code>interface</code> as a regular variable name (<code>interface: str = "eth0"</code>) remains valid. Special inline keys (hyphens, braces, quotes) safely emit functional <code>TypedDict(...)</code> definitions and never interpolate raw names into Python f-strings or C++20 identifiers.</div>
         </div>
 
-        <h3 id="language-generics">Generics, <code>Literal</code>, <code>Protocol</code> &amp; <code>@dataclass</code></h3>
-        <p>Sabik supports <code>Literal[...]</code> values (static checks, runtime <span class="err-code">E009</span>, and JSON Schema <code>"enum"</code> export), PEP 695 <code>type Alias = ...</code>, <code>NewType</code>, <code>Enum</code>/<code>StrEnum</code>/<code>IntEnum</code>, <code>TypeVar("T")</code> / <code>Generic</code> / PEP 695 <code>def f[T]</code> unification, structural <code>Protocol</code> conformance, <code>@dataclass</code> constructors/inheritance, strict keyword arguments (<span class="err-code">E006</span>), and built-in/<code>math</code> method return types. Multi-file <code>.pys</code> packages (<code>examples/multi_file_app/</code>, <code>examples/ai_order_pipeline/</code>) support relative imports (<code>from .models import ...</code>) and auto-stage C++20 native bridges on <code>sabik run main.pys</code>.</p>
+        <h3 id="language-modern-typing">Modern Typing (<code>Annotated</code>, <code>@overload</code>, <code>@override</code>, <code>Self</code>, <code>TypeIs</code>, <code>Unpack</code>)</h3>
+        <pre data-lang="pys" data-title="modern_typing.pys" data-lines="true" data-copy><code>@dataclass_transform()
+def model_cls(cls: Any) -> Any:
+    return cls
 
-        <h3 id="language-narrowing">Narrowing, <code>async</code>/<code>await</code>, and <code>parse_json[T]</code></h3>
-        <pre data-lang="pys" data-title="narrowing_and_json.pys" data-lines="true" data-copy><code>def describe(v: int | str | None) -&gt; str:
-    if v is None:
-        return "none"
-    if isinstance(v, int):
-        return str(v + 1)
-    return v.upper()
+class Base:
+    version: ClassVar[int] = 1
+    def clone(self) -> Self:
+        return self
+    def render(self, n: Annotated[int, "gt=0"]) -> str:
+        return str(n)
 
-async def fetch(x: int) -&gt; int:
-    return x * 2
+class Child(Base):
+    tag: InitVar[str]
+    @override
+    def render(self, n: Annotated[int, "gt=0"]) -> str:
+        return f"v{n}"
 
-user: User = parse_json[User]('{"name": "Ada", "age": 30}')
-counts: dict[str, int] = parse_json[dict[str, int]]('{"hits": 42}')</code></pre>
+def is_text(x: int | str) -> TypeIs[str]:
+    return isinstance(x, str)
+
+def handle(x: int | str) -> str:
+    if is_text(x):
+        return x.upper()     # narrowed to str
+    return str(x + 1)        # narrowed to int
+
+@overload
+def parse_id(raw: int) -> int: ...
+@overload
+def parse_id(raw: str) -> str: ...
+def parse_id(raw: int | str) -> int | str:
+    return raw
+
+Ts = TypeVarTuple("Ts")
+def pack(*args: Unpack[Ts]) -> tuple[Unpack[Ts]]:
+    return args</code></pre>
+
+        <h3 id="language-generics"><code>Literal</code>, <code>Protocol</code>, <code>@dataclass</code>, <code>Enum</code> &amp; <code>match</code> Exhaustiveness</h3>
+        <p>Sabik checks <code>Literal[...]</code> values statically, enforces them at runtime (<span class="err-code">E009</span>), and emits JSON Schema <code>"enum"</code> lists. PEP 695 <code>type Alias = ...</code>, <code>NewType("Id", int)</code>, <code>Enum</code>/<code>StrEnum</code>/<code>IntEnum</code>, <code>TypeVar("T")</code>/<code>Generic</code>/PEP 695 <code>def f[T]</code>, structural <code>Protocol</code> conformance, <code>@dataclass</code> constructors/inheritance, <code>TypedDict(total=False)</code> with <code>Required</code>/<code>NotRequired</code>, <code>Final[T]</code> immutability, definite-return analysis, strict keyword arguments (<span class="err-code">E006</span>), and <code>match</code>/<code>case</code> pattern binding with <code>Enum</code>/<code>Literal</code> exhaustiveness are all enforced natively.</p>
+
+        <h3 id="language-async"><code>async def</code>, <code>async for</code>, <code>async with</code> &amp; <code>AsyncGenerator</code></h3>
+        <pre data-lang="pys" data-title="async_flow.pys" data-lines="true" data-copy><code>async def stream_ids(n: int) -> AsyncGenerator[int, None]:
+    for i in range(n):
+        yield i
+
+async def consume(src: AsyncIterable[int], lock: Any) -> int:
+    total = 0
+    async with lock:
+        async for item in src:
+            total += item
+    return total</code></pre>
+
+        <h3 id="language-stubs">31 Bundled Stdlib Stubs &amp; PEP 561 <code>.venv</code> Resolution</h3>
+        <p>Zero external typeshed install is required. Sabik bundles built-in stubs for <strong>31 standard library modules</strong>:</p>
+        <p><code>json</code>, <code>math</code>, <code>os</code>, <code>os.path</code>, <code>pathlib</code>, <code>re</code>, <code>time</code>, <code>datetime</code>, <code>hashlib</code>, <code>sys</code>, <code>collections</code>, <code>itertools</code>, <code>functools</code>, <code>asyncio</code>, <code>logging</code>, <code>csv</code>, <code>sqlite3</code>, <code>tempfile</code>, <code>shutil</code>, <code>io</code>, <code>uuid</code>, <code>decimal</code>, <code>base64</code>, <code>urllib.parse</code>, <code>urllib.request</code>, <code>http</code>, <code>http.client</code>, <code>subprocess</code>, <code>dataclasses</code>, <code>copy</code>, <code>random</code>.</p>
+        <p>Third-party packages installed in <code>VIRTUAL_ENV</code>, <code>.venv</code>, <code>venv</code>, or <code>PYTHONPATH</code> follow PEP 561 precedence (<code>&lt;pkg&gt;-stubs/*.pyi</code> → <code>.pyi</code> → <code>py.typed</code> <code>.py</code>) with an in-memory <code>(path, mtime)</code> cache and a 512 KB per-file cap. Multi-file local <code>.pys</code> packages support both absolute and relative imports (<code>from .models import Order</code>, <code>from ..shared import Pair</code>).</p>
+
+        <h3 id="language-json">Boundary Validation (<code>parse_json[T]</code> &amp; <code>schema_of[T]</code>)</h3>
+        <pre data-lang="pys" data-title="json_boundary.pys" data-lines="true" data-copy><code>user: User = parse_json[User]('{"name": "Ada", "age": 30, "addr": {"city": "VTE"}}')
+counts: dict[str, int] = parse_json[dict[str, int]]('{"hits": 42}')
+maybe_user: User | None = parse_json[User | None]("null")
+schema: dict[str, Any] = schema_of[User]()</code></pre>
+        <p>Internal verified <code>.pys</code> → <code>.pys</code> calls skip runtime wrappers (zero tax). Untrusted JSON strictly rejects booleans for <code>int</code>, rejects non-RFC-8259 <code>NaN</code>/<code>Infinity</code>/<code>-Infinity</code> in both default and <code>--embedded</code> modes, and avoids silent <code>serde_json</code> float widening for <code>&gt;=19</code>-digit integers.</p>
       </section>
 
       <section id="capabilities" class="docs-section">
         <h2>3. Capabilities (<code>@pure</code> / <code>@allow</code>) &amp; <code>par_range</code></h2>
-        <p>Sabik tracks side effects across the entire call graph (<code>fs_read</code>, <code>fs_write</code>, <code>net</code>, <code>env</code>, <code>subprocess</code>, <code>ffi_ctypes</code>, <code>dynamic_exec</code>):</p>
+        <h3 id="cap-effects">Transitive Effect Checking (<code>E011</code>)</h3>
+        <p>Sabik tracks 7 side-effect categories transitively across the call graph, including nested defs, comprehensions, lambdas, f-strings, <code>match</code>/<code>assert</code>/<code>raise</code>, <code>yield</code>/<code>yield from</code>, slices, <code>Compare</code> operands, local callable aliases (<code>f = eval</code>), and cross-module imports:</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Capability</th><th>Examples Blocked Inside <code>@pure</code></th></tr></thead>
+            <tbody>
+              <tr><td><code>fs_read</code></td><td><code>open(p, "r")</code>, <code>pathlib.Path.read_text</code>, dynamic <code>open(p, mode_var)</code></td></tr>
+              <tr><td><code>fs_write</code></td><td><code>open(p, "w")</code>, dynamic <code>open(p, mode_var)</code>, <code>os.open</code>/<code>remove</code>/<code>rmdir</code>/<code>mkdir</code>/<code>chmod</code>/<code>chown</code>/<code>rename</code>/<code>replace</code>/<code>symlink</code>/<code>link</code>/<code>truncate</code>, <code>shutil.copy*</code>/<code>move</code>, <code>sqlite3.connect</code>, <code>tempfile.*</code></td></tr>
+              <tr><td><code>net</code></td><td><code>socket.*</code>, <code>urllib.request.*</code>, <code>http.client.*</code></td></tr>
+              <tr><td><code>env</code></td><td><code>os.getenv</code>, <code>os.environ</code></td></tr>
+              <tr><td><code>subprocess</code></td><td><code>os.system</code>, <code>os.popen</code>, <code>os.fork</code>, <code>os.posix_spawn</code>, <code>os.exec*</code>, <code>os.spawn*</code>, <code>subprocess.*</code></td></tr>
+              <tr><td><code>ffi_ctypes</code></td><td><code>ctypes</code>, <code>_ctypes</code>, <code>cffi</code></td></tr>
+              <tr><td><code>dynamic_exec</code></td><td><code>eval</code>, <code>exec</code>, <code>compile</code>, <code>__import__</code>, <code>importlib.import_module</code>, <code>globals</code>, <code>builtins.*</code>, dangerous <code>getattr</code>, PyJail dunders (<code>__subclasses__</code>, <code>__globals__</code>, <code>__builtins__</code>, <code>__code__</code>, <code>__closure__</code>)</td></tr>
+            </tbody>
+          </table>
+        </div>
         <pre data-lang="pys" data-title="capabilities.pys" data-lines="true" data-copy><code>@pure
-def score(x: int) -&gt; int:
+def score(x: int) -> int:
     return x * x
 
 @allow("fs_read")
-def read_file(path: str) -&gt; str:
-    return open(path).read()</code></pre>
-        <p>Calling <code>os.getenv</code>, <code>open</code>, <code>eval</code>, <code>exec</code>, <code>__import__</code>, or <code>socket</code> anywhere inside a <code>@pure</code> call graph triggers compile-time diagnostic <span class="err-code">E011</span>.</p>
-        <p><code>for i in par_range(n):</code> compiles integer reductions to multi-threaded C++20 <code>std::thread</code> workers when <code>n &gt;= 16384</code>, and rejects shared container mutations, unsafe indexed writes, and non-<code>@fast_math</code> float reductions at compile time with <span class="err-code">E012</span>.</p>
+def read_cfg(path: str) -> str:
+    return open(path, "r").read()</code></pre>
+
+        <h3 id="cap-par-range">Parallel Loops with <code>par_range</code> (<code>E012</code>)</h3>
+        <p><code>for i in par_range(n):</code> splits work across C++20 <code>std::thread</code> workers when <code>n &gt;= 16384</code>. Supported patterns:</p>
+        <ul>
+          <li>Integer <code>+=</code> reductions (checked with <code>unsigned __int128</code> pre-loop range-proof hoisting and BigInt overflow fallback).</li>
+          <li><code>@fast_math</code> floating-point <code>+=</code> reductions (plain non-<code>@fast_math</code> float reductions fail with <span class="err-code">E012</span> because parallel float addition order changes rounding).</li>
+          <li>Parallel <code>min</code> / <code>max</code> reductions.</li>
+          <li>Disjoint 1D writes (<code>out[i] = ...</code>) and row-disjoint 2D writes (<code>out[i * cols + j] = ...</code>).</li>
+          <li>Unsafe shared mutations, top-level <code>break</code>, <code>outer_vars</code> overwrites, and mutating helper calls inside <code>par_range</code> are rejected at compile time with <span class="err-code">E012</span>.</li>
+        </ul>
       </section>
 
       <section id="cpp20" class="docs-section">
         <h2>4. C++20 Hot-Loop Compiler &amp; Python Semantic Parity</h2>
-        <p>Pure functions with loops over <code>range</code>, <code>par_range</code>, <code>i64_array</code>, <code>f64_array</code>, <code>bytes</code>/<code>bytearray</code> (<code>uint8_t*</code> zero-copy <code>Py_buffer</code>), plain <code>list[int]</code>/<code>list[float]</code>, 64-bit C-contiguous <code>memoryview</code>/NumPy buffers, ASCII <code>str</code>, scalar <code>interface</code>, or <code>list[Interface]</code> — including fixed-arity scalar <code>tuple[...]</code> returns, <code>math.*</code>, nested loops, and disjoint <code>out[i] = ...</code> writes inside <code>par_range</code> — lower to headerless C++20 shared libraries cached per region under <code>~/.sabik/cache/</code> via atomic temp+rename.</p>
+        <h3 id="cpp20-types">Supported Native Type Matrix</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Python / <code>.pys</code> Type</th><th>C++20 Lowering</th><th><code>METH_FASTCALL</code> Path</th><th>Fallback Guard</th></tr></thead>
+            <tbody>
+              <tr><td><code>int</code>, <code>float</code>, <code>bool</code>, <code>None</code></td><td><code>int64_t</code>, <code>double</code>, <code>bool</code>, <code>void</code></td><td><code>PyLong_CheckExact</code> / <code>PyFloat_CheckExact</code> / <code>PyBool_Check</code></td><td>BigInt overflow traps to Python</td></tr>
+              <tr><td><code>str</code> (ASCII)</td><td><code>PysStrView</code> (<code>const char*</code>, <code>len</code>)</td><td><code>ctypes</code> + <code>PyUnicode_AsUTF8AndSize</code></td><td>Non-ASCII falls back cleanly</td></tr>
+              <tr><td><code>bytes</code> / <code>bytearray</code></td><td><code>PysSliceU8</code> (<code>uint8_t*</code>, <code>len</code>)</td><td><code>Py_buffer</code> (<code>itemsize=1</code>, <code>B</code>/<code>b</code>/<code>c</code>)</td><td>Read-only mutation → <code>TypeError</code>; byte outside <code>0..255</code> → <code>ValueError</code></td></tr>
+              <tr><td><code>i64_array</code> / <code>f64_array</code> / <code>memoryview</code></td><td><code>PysSliceI64</code> / <code>PysSliceF64</code></td><td><code>Py_buffer</code> (<code>itemsize=8</code>, <code>C</code>-contiguous)</td><td>Wrong format/itemsize/readonly → <code>TypeError</code>; strided → Python</td></tr>
+              <tr><td><code>list[int]</code> / <code>list[float]</code></td><td><code>PysSliceI64</code> / <code>PysSliceF64</code> + write-back</td><td><code>PyList_CheckExact</code> + exact element checks + post-call size check</td><td>Subclasses/BigInt/concurrent resize rejected safely</td></tr>
+              <tr><td>Scalar <code>interface</code> / <code>list[Interface]</code></td><td><code>PysStruct_*</code> / <code>PysSliceStruct_*</code></td><td><code>PyDict_CheckExact</code> + exact field checks + <code>PyDict_New</code></td><td><code>ctypes</code> uses positional <code>_f{idx}</code> fields</td></tr>
+              <tr><td><code>tuple[T1, ..., Tn]</code> return (<code>1..=8</code> scalars)</td><td><code>PysTuple_&lt;tag&gt;</code></td><td><code>PyTuple_New</code> + <code>PyTuple_SET_ITEM</code></td><td><code>ctypes</code> unpacks <code>(_res._f0, ...)</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="cpp20-examples">Examples: <code>bytes</code>/<code>bytearray</code> XOR, <code>list[float]</code> &amp; Scalar <code>tuple</code> Return</h3>
+        <pre data-lang="pys" data-title="native_kernels.pys" data-lines="true" data-copy><code>@pure
+def checksum(buf: bytes) -> int:
+    acc = 0
+    for b in buf:
+        acc += b
+    return acc
+
+@pure
+def xor_inplace(buf: bytearray, key: int) -> None:
+    for i in range(len(buf)):
+        buf[i] = buf[i] ^ key
+
+@pure
+def stats(xs: list[float]) -> tuple[float, float, bool]:
+    total = 0.0
+    for i in range(len(xs)):
+        total += xs[i]
+    avg = total / len(xs)
+    return (total, avg, avg > 0.0)</code></pre>
+
+        <h3 id="cpp20-parity">Semantic Parity, Safe Traps &amp; Non-Re-Entrant ABI</h3>
         <ul>
-          <li><strong>Floating-point accuracy:</strong> Compiled with <code>-ffp-contract=off</code> by default so FMA contraction never changes IEEE-754 rounding relative to CPython.</li>
+          <li><strong>Floating-point accuracy:</strong> Compiled with <code>-ffp-contract=off</code> by default unless <code>@fast_math</code> is applied, matching CPython IEEE-754 rounding.</li>
           <li><strong>Integer &amp; modulo parity:</strong> Matches Python negative floor division/modulo (<code>-7 // 2 == -4</code>, <code>-7 % 2 == 1</code>), float modulo, and banker's <code>round(2.5) == 2</code>.</li>
-          <li><strong>Overflow &amp; traps:</strong> Hardware <code>__builtin_*_overflow</code>, <code>abs(INT64_MIN)</code>, <code>INT64_MIN // -1</code>, out-of-range <code>int(float)</code>, and large left shifts trap cleanly back to Python's arbitrary-precision <code>int</code>. Zero division, <code>range(..., 0)</code>, <code>int(nan)</code>, and out-of-bounds indices raise standard <code>ZeroDivisionError</code>, <code>ValueError</code>, and <code>IndexError</code>.</li>
-          <li><strong>Safe FFI bridge &amp; UTF-8 guard:</strong> Validates buffer <code>ndim == 1</code>, <code>itemsize</code>, format, <code>readonly</code>, and contiguity; enforces exact non-re-entrant CPython type checks in <code>METH_FASTCALL</code> and <code>ctypes</code> fallbacks; non-ASCII strings and strided views fall back cleanly to Python so <code>ord("ສ") == 3754</code> matches CPython.</li>
+          <li><strong>Overflow &amp; traps:</strong> <code>__builtin_*_overflow</code>, <code>abs(INT64_MIN)</code>, <code>INT64_MIN // -1</code>, out-of-range <code>int(float)</code>, and large <code>&lt;&lt;</code> trap back to Python <code>int</code>. Zero division, <code>range(..., 0)</code>, <code>int(nan)</code>, byte writes outside <code>0..255</code>, and OOB indices raise standard <code>ZeroDivisionError</code>, <code>ValueError</code>, and <code>IndexError</code>.</li>
+          <li><strong>Non-re-entrant CPython boundary:</strong> Both <code>METH_FASTCALL</code> (when <code>Python.h</code> is detected; disable via <code>SABIK_NO_CAPI=1</code>) and <code>ctypes.CDLL</code> fallbacks enforce exact type checks (<code>type(x) is int</code> / <code>PyFloat_CheckExact</code> / <code>PyDict_CheckExact</code>) so custom <code>__float__</code>/<code>__gt__</code> subclasses can never mutate a borrowed list or dict during marshaling.</li>
+          <li><strong>Identifier &amp; string safety:</strong> C++20 emitter hash-mangles non-ASCII/punctuation names (<code>pys_u_&lt;hash&gt;</code>), escapes reserved prefixes, and emits fixed-width octal escapes for <code>PyDict_GetItemString</code>/<code>PyDict_SetItemString</code> (cache key <code>v15</code>). Parallel cold compilation is bounded to <code>available_parallelism().clamp(1, 8)</code> workers under <code>~/.sabik/cache/</code>.</li>
         </ul>
       </section>
 
       <section id="cli" class="docs-section">
-        <h2>5. CLI Reference (18 Commands)</h2>
+        <h2>5. CLI, <code>sabik.toml</code> &amp; Environment Reference</h2>
+        <h3 id="cli-commands">All 18 CLI Commands</h3>
         <div class="table-wrap">
           <table>
-            <thead>
-              <tr>
-                <th>Command</th>
-                <th>Purpose</th>
-                <th>Key Flags</th>
-              </tr>
-            </thead>
+            <thead><tr><th>Command</th><th>Purpose</th><th>Key Flags</th></tr></thead>
             <tbody>
               <tr><td><code>sabik check &lt;file|dir&gt;</code></td><td>Parallel cached static type &amp; effect check</td><td><code>--json</code>, <code>--format human|json|sarif</code>, <code>--fix</code>, <code>--stdin --as &lt;path&gt;</code>, <code>--strict</code></td></tr>
-              <tr><td><code>sabik run &lt;file&gt;</code></td><td>Hybrid C++20 + CPython run (multi-file <code>.pys</code>)</td><td><code>--strict</code>, <code>--embedded</code>, <code>--sandbox</code>, <code>--allow-*</code></td></tr>
-              <tr><td><code>sabik test [target]</code></td><td>Run contract tests &amp; verified differential fuzzer</td><td><code>--json</code>, <code>--fuzz</code>, <code>--poc-dir &lt;dir&gt;</code></td></tr>
-              <tr><td><code>sabik watch &lt;path&gt;</code></td><td>Incremental mtime-polling file watcher</td><td><code>--strict</code>, <code>--interval-ms</code>, <code>--once</code></td></tr>
-              <tr><td><code>sabik audit &lt;file|dir&gt;</code></td><td>Audit transitive static capabilities</td><td><code>--json</code></td></tr>
-              <tr><td><code>sabik migrate &lt;file|dir&gt;</code></td><td>Suggest/apply annotations for <code>.py</code> → <code>.pys</code></td><td><code>--write</code>, <code>--json</code></td></tr>
-              <tr><td><code>sabik explain &lt;file&gt;</code></td><td>Show tiers, effects &amp; fallbacks</td><td><code>--json</code></td></tr>
-              <tr><td><code>sabik inspect &lt;file&gt;</code></td><td>Print generated Python or C++20</td><td><code>--target py|cpp</code></td></tr>
-              <tr><td><code>sabik context &lt;file[:sym]&gt;</code></td><td>Minimal AST symbol context slice</td><td><code>--json</code></td></tr>
-              <tr><td><code>sabik schema &lt;file&gt;</code></td><td>Generate tool JSON Schemas</td><td><code>--target mcp|openai|gemini</code></td></tr>
-              <tr><td><code>sabik emit-py &lt;file|dir&gt;</code></td><td>Export standalone <code>.py</code> + <code>.pyi</code></td><td><code>--out-dir &lt;dir&gt;</code></td></tr>
-              <tr><td><code>sabik build &lt;file&gt;</code></td><td>Bundle standalone multi-file executable (atomic <code>~/.sabik/runtime</code>)</td><td><code>-o &lt;out&gt;</code>, <code>--target-cpu portable|native</code></td></tr>
-              <tr><td><code>sabik fmt &lt;file&gt;</code></td><td>Scanner-aware idempotent formatter for <code>.pys</code> / <code>.py</code></td><td><code>--check</code></td></tr>
-              <tr><td><code>sabik add &lt;pkgs...&gt;</code></td><td>Install packages into <code>.venv</code></td><td>uses <code>uv</code> or <code>pip</code></td></tr>
-              <tr><td><code>sabik init [dir]</code></td><td>Scaffold <code>sabik.toml</code>, IDE, MCP, <code>AGENTS.md</code></td><td><code>--force</code></td></tr>
+              <tr><td><code>sabik run &lt;file&gt;</code></td><td>Hybrid C++20 + CPython run (multi-file <code>.pys</code>)</td><td><code>--strict</code>, <code>--embedded</code>, <code>--sandbox</code>, <code>--allow-*</code>, <code>--max-time-ms</code>, <code>--max-mem-mb</code></td></tr>
+              <tr><td><code>sabik test [target]</code></td><td>Run <code>test_*.pys</code>/<code>.py</code> &amp; verified differential fuzzer</td><td><code>--json</code>, <code>--fuzz</code>, <code>--poc-dir &lt;dir&gt;</code></td></tr>
+              <tr><td><code>sabik watch [target]</code></td><td>Incremental mtime-polling watcher reusing <code>IncrementalCache</code></td><td><code>--strict</code>, <code>--interval-ms &lt;ms&gt;</code>, <code>--once</code></td></tr>
+              <tr><td><code>sabik audit &lt;file|dir&gt;</code></td><td>Report transitive static capabilities per function</td><td><code>--json</code></td></tr>
+              <tr><td><code>sabik migrate &lt;file|dir&gt;</code></td><td>Suggest or apply deterministic annotations for <code>.py</code> → <code>.pys</code></td><td><code>--write</code>, <code>--json</code></td></tr>
+              <tr><td><code>sabik explain &lt;file&gt;</code></td><td>Show execution tiers, effects, warnings &amp; fallbacks</td><td><code>--json</code></td></tr>
+              <tr><td><code>sabik inspect &lt;file&gt;</code></td><td>Print generated Python or C++20 code</td><td><code>--target py|cpp</code></td></tr>
+              <tr><td><code>sabik context &lt;file[:sym]&gt;</code></td><td>Minimal AST symbol context slice + caller blast radius</td><td><code>--json</code></td></tr>
+              <tr><td><code>sabik schema &lt;file&gt;</code></td><td>Generate strict JSON Schemas for tools/structured outputs</td><td><code>--target mcp|openai|gemini</code></td></tr>
+              <tr><td><code>sabik emit-py &lt;file|dir&gt;</code></td><td>Export standalone <code>.py</code> + <code>.pyi</code> (zero runtime lock-in)</td><td><code>--out-dir &lt;dir&gt;</code></td></tr>
+              <tr><td><code>sabik build &lt;file&gt;</code></td><td>Bundle self-contained multi-file executable (<code>mode=0o700</code>, SHA-256 verified <code>.so</code>)</td><td><code>-o &lt;out&gt;</code>, <code>--target-cpu portable|native</code></td></tr>
+              <tr><td><code>sabik fmt &lt;file&gt;</code></td><td>Scanner-aware idempotent 4-space formatter</td><td><code>--check</code></td></tr>
+              <tr><td><code>sabik add &lt;pkgs...&gt;</code></td><td>Install packages into <code>.venv</code> via <code>uv</code> or <code>pip</code> (rejects flag injection, uses <code>--</code>)</td><td>—</td></tr>
+              <tr><td><code>sabik init [dir]</code></td><td>Scaffold <code>sabik.toml</code>, <code>.vscode/settings.json</code>, <code>.mcp.json</code>, <code>AGENTS.md</code></td><td><code>--force</code></td></tr>
               <tr><td><code>sabik docs</code></td><td>Print AI-readable language spec</td><td><code>--llm</code>, <code>--llm-full</code></td></tr>
-              <tr><td><code>sabik lsp</code></td><td>Incremental stdio LSP (diagnostics, rich hover, <code>documentSymbol</code>, <code>signatureHelp</code>, <code>rename</code>, <code>formatting</code>, <code>inlayHint</code>, cross-file <code>references</code>, quick fix, definition, completion)</td><td>—</td></tr>
-              <tr><td><code>sabik mcp</code></td><td>Stdio JSON-RPC 2.0 MCP Server (incl. <code>sabik_check_virtual_batch</code>)</td><td>—</td></tr>
+              <tr><td><code>sabik lsp</code></td><td>Incremental stdio Language Server (11 capabilities)</td><td>—</td></tr>
+              <tr><td><code>sabik mcp</code></td><td>Stdio JSON-RPC 2.0 MCP Server (6 tools, 16 MiB line cap)</td><td>—</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="cli-config"><code>sabik.toml</code> Configuration Schema</h3>
+        <p>Sabik walks upward from the target file looking for <code>sabik.toml</code> (falling back to legacy <code>pys.toml</code>):</p>
+        <pre data-lang="json" data-title="sabik.toml (TOML defaults)" data-copy><code>name = "sabik-project"
+python_version = "3.14"
+strict_pys = true
+strict_py = false
+target_cpu = "native"   # "native" or "portable"
+fast_math = false
+extra_paths = []</code></pre>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Key</th><th>Type</th><th>Default</th><th>Description</th></tr></thead>
+            <tbody>
+              <tr><td><code>name</code></td><td>string</td><td><code>"sabik-project"</code></td><td>Project name metadata</td></tr>
+              <tr><td><code>python_version</code></td><td>string</td><td><code>"3.14"</code></td><td>Target Python version</td></tr>
+              <tr><td><code>strict_pys</code></td><td>bool</td><td><code>true</code></td><td>Enable strict static checking on <code>.pys</code> files</td></tr>
+              <tr><td><code>strict_py</code></td><td>bool</td><td><code>false</code></td><td>Enable strict static checking on all <code>.py</code> files without pragma</td></tr>
+              <tr><td><code>target_cpu</code></td><td><code>"native"</code> | <code>"portable"</code></td><td><code>"native"</code></td><td>C++20 CPU tuning (use <code>"portable"</code> for redistributable builds)</td></tr>
+              <tr><td><code>fast_math</code></td><td>bool</td><td><code>false</code></td><td>Project-wide default for relaxed floating-point contraction</td></tr>
+              <tr><td><code>extra_paths</code></td><td>list[str]</td><td><code>[]</code></td><td>Additional module/stub search directories</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="cli-env">Environment Variables</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Variable</th><th>Values</th><th>Effect</th></tr></thead>
+            <tbody>
+              <tr><td><code>SABIK_NO_CXX</code> / <code>PYS_NO_CXX</code></td><td><code>1</code></td><td>Disable C++20 compilation and force Tier-3 pure CPython fallback</td></tr>
+              <tr><td><code>SABIK_NO_CAPI</code></td><td><code>1</code></td><td>Disable optional CPython C-API <code>METH_FASTCALL</code> shims and use <code>ctypes.CDLL</code></td></tr>
+              <tr><td><code>SABIK_CXX</code> / <code>PYS_CXX</code></td><td>compiler path</td><td>Override auto-detected C++20 compiler (<code>g++</code> / <code>clang++</code> / <code>zig c++</code>)</td></tr>
+              <tr><td><code>SABIK_CACHE_DIR</code> / <code>PYS_CACHE_DIR</code></td><td>directory path</td><td>Override default <code>~/.sabik/cache</code> directory for <code>sig_index.json</code> and <code>.so</code> artifacts</td></tr>
+              <tr><td><code>PYO3_PYTHON</code></td><td>python path</td><td>Select Python interpreter for <code>Python.h</code> detection and <code>--features embedded</code> builds</td></tr>
+              <tr><td><code>VIRTUAL_ENV</code></td><td>venv dir</td><td>Highest-precedence interpreter &amp; PEP 561 <code>site-packages</code> discovery</td></tr>
+              <tr><td><code>PYTHONPATH</code></td><td>path list</td><td>Appended to PEP 561 stub search paths</td></tr>
+              <tr><td><code>SABIK_FUZZ_SCALE</code></td><td>integer (e.g. <code>10</code>)</td><td>Scale iteration counts in <code>tests/phase7_five_layer_fuzz.rs</code></td></tr>
+              <tr><td><code>SABIK_FUZZ_SEED</code></td><td>u64</td><td>Override deterministic seed in 5-layer fuzzing</td></tr>
+              <tr><td><code>SABIK_FUZZ_POC_DIR</code></td><td>directory path</td><td>Emit minimized runnable PoC bundles on 5-layer fuzz failures</td></tr>
             </tbody>
           </table>
         </div>
       </section>
 
       <section id="errors" class="docs-section">
-        <h2>6. Canonical Error Codes (<code>E001</code>–<code>E012</code>)</h2>
-        <p>Use <code>sabik check &lt;file&gt; --json</code> for structured machine-readable diagnostics (including byte-exact <code>fix_patch</code> edits) or <code>--fix</code> to apply fixes in place.</p>
+        <h2>6. Error Codes &amp; Fix Cookbook (<code>E001</code>–<code>E012</code>)</h2>
+        <h3 id="errors-table">Canonical Error Code Table</h3>
+        <p>Use <code>sabik check &lt;file&gt; --json</code> for machine-readable diagnostics (including byte-exact <code>fix_patch</code> edits), <code>--format sarif</code> for GitHub Code Scanning, or <code>--fix</code> to apply safe patches in place.</p>
         <div class="table-wrap">
           <table>
-            <thead>
-              <tr><th>Code</th><th>Name</th><th>Trigger</th></tr>
-            </thead>
+            <thead><tr><th>Code</th><th>Name</th><th>Trigger</th></tr></thead>
             <tbody>
               <tr><td><span class="err-code">E001</span></td><td>TypeMismatch</td><td>Return value, call argument, binary operation, or <code>await</code> operand type mismatch</td></tr>
-              <tr><td><span class="err-code">E002</span></td><td>IncompatibleReassignment</td><td>Reassigning an existing typed variable to an incompatible type</td></tr>
+              <tr><td><span class="err-code">E002</span></td><td>IncompatibleReassignment</td><td>Reassigning an existing typed or <code>Final[T]</code> variable incompatibly</td></tr>
               <tr><td><span class="err-code">E003</span></td><td>MissingTypeAnnotation</td><td>Missing parameter annotation in strict mode (auto-fixable with <code>--fix</code>)</td></tr>
               <tr><td><span class="err-code">E004</span></td><td>InterfaceFieldError</td><td>Missing required field or wrong field type on an <code>interface</code> or inline object</td></tr>
               <tr><td><span class="err-code">E005</span></td><td>UndefinedSymbol</td><td>Reference to an undeclared variable, function, or type</td></tr>
-              <tr><td><span class="err-code">E006</span></td><td>ArityMismatch</td><td>Wrong positional argument count in strict function call</td></tr>
-              <tr><td><span class="err-code">E007</span></td><td>InvalidSubscript</td><td>Invalid key name or subscript on <code>interface</code> or container</td></tr>
+              <tr><td><span class="err-code">E006</span></td><td>ArityMismatch</td><td>Wrong positional argument count, unexpected kwarg, or duplicate arg in strict call</td></tr>
+              <tr><td><span class="err-code">E007</span></td><td>InvalidSubscript</td><td>Invalid key name or subscript on <code>interface</code> or non-subscriptable value</td></tr>
               <tr><td><span class="err-code">E008</span></td><td>SyntaxError</td><td>Syntax error reported by Python 3.14 parser</td></tr>
               <tr><td><span class="err-code">E009</span></td><td>RuntimeValidationError</td><td>Payload mismatch in <code>parse_json[T]</code> or untrusted entrypoint boundary</td></tr>
               <tr><td><span class="err-code">E010</span></td><td>ImportResolutionError</td><td>Imported module or stub could not be resolved</td></tr>
               <tr><td><span class="err-code">E011</span></td><td>CapabilityViolation</td><td><code>@pure</code> or <code>@allow(...)</code> function directly or transitively invokes disallowed side effect</td></tr>
-              <tr><td><span class="err-code">E012</span></td><td>ParallelSafetyError</td><td>Unsafe write, shared container mutation, or non-<code>@fast_math</code> float reduction in <code>par_range</code></td></tr>
+              <tr><td><span class="err-code">E012</span></td><td>ParallelSafetyError</td><td>Unsafe write, shared container mutation, top-level <code>break</code>, or non-<code>@fast_math</code> float reduction in <code>par_range</code></td></tr>
             </tbody>
           </table>
         </div>
+
+        <h3 id="errors-cookbook">Common Recipes: Broken → Fixed</h3>
+        <pre data-lang="pys" data-title="E003, E004, E011 &amp; E012 fixes" data-lines="true" data-copy><code># E003 MissingTypeAnnotation — run `sabik check --fix` or annotate explicitly:
+# Broken: def greet(name) -> str:
+def greet(name: str) -> str:
+    return f"hi {name}"
+
+# E004 InterfaceFieldError — provide all required fields (or mark optional):
+interface Item:
+    id: int
+    note: str | None = None
+ok_item: Item = {"id": 1}
+
+# E011 CapabilityViolation — declare required capabilities or isolate I/O:
+# Broken: @pure def load(p: str) -> str: return open(p).read()
+@allow("fs_read")
+def load(p: str) -> str:
+    return open(p, "r").read()
+
+# E012 ParallelSafetyError — add @fast_math for float += or use disjoint out[i]:
+@pure
+@fast_math
+def par_dot(a: f64_array, b: f64_array) -> float:
+    total = 0.0
+    for i in par_range(len(a)):
+        total += a[i] * b[i]
+    return total</code></pre>
+      </section>
+
+      <section id="cookbook" class="docs-section">
+        <h2>7. Migration &amp; Production Cookbook</h2>
+        <h3 id="cookbook-migrate">Gradual <code>.py</code> → <code>.pys</code> Migration</h3>
+        <ol>
+          <li>Preview deterministic annotation patches without touching files: <code>sabik migrate src/ --json</code>.</li>
+          <li>Opt individual modules into strict checks first with <code># sabik: strict</code> on line 1 (or apply patches with <code>sabik migrate src/ --write</code>).</li>
+          <li>Rename hot compute or API-schema modules to <code>.pys</code> to unlock the auto-imported prelude, <code>interface</code> shapes, and <code>parse_json[T]</code>.</li>
+        </ol>
+
+        <h3 id="cookbook-ci">CI Pipeline with SARIF 2.1.0 &amp; Capability Audit</h3>
+        <pre data-lang="bash" data-title="CI check, SARIF export &amp; audit" data-copy><code>sabik check src/ --format sarif > sabik.sarif
+sabik audit src/ --json > capabilities.json
+sabik fmt src/ --check</code></pre>
+
+        <h3 id="cookbook-bundle">Standalone Deployment &amp; Zero Lock-In Export</h3>
+        <pre data-lang="bash" data-title="Portable bundle vs plain Python export" data-copy><code># Single-file executable embedding portable C++20 .so libs (0o700 + SHA-256 verified):
+sabik build app/main.pys --target-cpu portable -o dist/app
+
+# Exit cleanly back to standard .py + .pyi (zero Sabik runtime dependency):
+sabik emit-py app/ --out-dir dist_py/</code></pre>
+
+        <h3 id="cookbook-watch">Live Dev Loop (<code>sabik watch</code>)</h3>
+        <pre data-lang="bash" data-title="Incremental watch mode" data-copy><code>sabik watch src/ --strict --interval-ms 300</code></pre>
       </section>
 
       <section id="ai" class="docs-section">
-        <h2>7. AI Coding Agent &amp; MCP Integration</h2>
-        <p>Run <code>sabik init</code> to generate <code>.mcp.json</code> and <code>AGENTS.md</code>. The built-in <code>sabik mcp</code> server exposes <code>check_virtual</code>, <code>context</code>, <code>schema</code>, and <code>run_sandbox</code> over stdio JSON-RPC 2.0:</p>
+        <h2>8. AI Agent, MCP Server &amp; Pro LSP</h2>
+        <h3 id="ai-mcp">MCP Server — All 6 Tools (<code>sabik mcp</code>)</h3>
+        <p>Run <code>sabik init</code> to generate <code>.mcp.json</code>. The stdio JSON-RPC 2.0 server enforces a <strong>16 MiB line limit</strong> (CWE-770), rejects path traversal / all-dot segments in batch validation (CWE-22), and isolates <code>sabik_sandbox_run</code> in unique per-call temp directories (CWE-377).</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Tool Name</th><th>Parameters</th><th>What It Returns</th></tr></thead>
+            <tbody>
+              <tr><td><code>sabik_check_virtual</code></td><td><code>path</code>, <code>source</code>, <code>strict?</code></td><td>In-RAM (&lt;5 ms, zero disk writes) <code>check</code> diagnostics + <code>explain</code> tiers &amp; effects</td></tr>
+              <tr><td><code>sabik_check_virtual_batch</code></td><td><code>files: [{path, source}]</code>, <code>strict?</code></td><td>Cross-file check for candidate edits + <code>upgrade_hints</code></td></tr>
+              <tr><td><code>sabik_context</code></td><td><code>file</code>, <code>symbol?</code></td><td>AST symbol slice, dependency signatures &amp; caller blast radius</td></tr>
+              <tr><td><code>sabik_explain</code></td><td><code>file</code></td><td>Execution tiers, marshaling warnings, effects &amp; fallback hints</td></tr>
+              <tr><td><code>sabik_schema</code></td><td><code>file</code>, <code>target?</code> (<code>mcp</code>/<code>openai</code>/<code>gemini</code>)</td><td>Provider-strict JSON Schemas for interfaces &amp; functions</td></tr>
+              <tr><td><code>sabik_sandbox_run</code></td><td><code>path</code>, <code>source</code>, <code>allow_net?</code></td><td>Runs untrusted snippet inside isolated child sandbox (<code>exit_code</code>, <code>stdout</code>, <code>stderr</code>)</td></tr>
+            </tbody>
+          </table>
+        </div>
         <pre data-lang="json" data-title=".mcp.json" data-copy><code>{
   "mcpServers": {
     "sabik": {
@@ -274,30 +518,96 @@ def read_file(path: str) -&gt; str:
     }
   }
 }</code></pre>
-        <p>Agents can load compact rules via <code>sabik docs --llm</code> (&lt;2,000 tokens) or the full single-file spec via <code>sabik docs --llm-full</code> (also hosted at <a href="../llms.txt">/llms.txt</a> and <a href="../llms-full.txt">/llms-full.txt</a>). AI coding agents do <strong>not</strong> require the VS Code extension—they validate and fix code directly via <code>sabik mcp</code> or <code>sabik check --json</code>.</p>
+        <pre data-lang="json" data-title="JSON-RPC example: sabik_check_virtual" data-copy><code>{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "sabik_check_virtual",
+    "arguments": {
+      "path": "kernel.pys",
+      "source": "@pure\ndef sq(n: int) -> int:\n    s = 0\n    for i in range(n):\n        s += i * i\n    return s\n",
+      "strict": true
+    }
+  }
+}</code></pre>
 
-        <h3 id="ai-skill">Install the Agent Skill (<code>SKILL.md</code>)</h3>
-        <p>A portable Agent Skill (<a href="https://github.com/xarhang/sabik/blob/main/skills/sabik/SKILL.md">skills/sabik/SKILL.md</a>) works across Antigravity, Claude Code, Cursor, Codex, and OpenCode:</p>
+        <h3 id="ai-lsp">Pro LSP Server — All 11 Capabilities (<code>sabik lsp</code>)</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>LSP Method / Feature</th><th>Behavior</th></tr></thead>
+            <tbody>
+              <tr><td><code>publishDiagnostics</code></td><td>Incremental diagnostics w/ transitive invalidation when <code>sig_sha256</code> changes</td></tr>
+              <tr><td><code>textDocument/hover</code></td><td>Rich markdown hover for functions, <code>interface</code>, classes, enums, vars &amp; tier/effects</td></tr>
+              <tr><td><code>textDocument/codeAction</code></td><td>Deterministic Quick Fixes powered by <code>FixPatch</code></td></tr>
+              <tr><td><code>textDocument/definition</code></td><td>Local and cross-file jump to definition (POSIX &amp; Windows percent-decoded URIs)</td></tr>
+              <tr><td><code>textDocument/completion</code></td><td>Triggers on <code>.</code>, <code>[</code>, <code>"</code>, <code>'</code> (members, struct keys, enums, prelude)</td></tr>
+              <tr><td><code>textDocument/documentSymbol</code></td><td>Outline symbols for functions, classes, interfaces &amp; methods</td></tr>
+              <tr><td><code>textDocument/signatureHelp</code></td><td>Parameter hints triggered on <code>(</code> and <code>,</code></td></tr>
+              <tr><td><code>textDocument/prepareRename</code> &amp; <code>rename</code></td><td>UTF-16 surrogate-pair-safe rename across open dependents</td></tr>
+              <tr><td><code>textDocument/formatting</code></td><td>Scanner-aware idempotent formatting via <code>sabik fmt</code></td></tr>
+              <tr><td><code>textDocument/inlayHint</code></td><td>Inline badges at end of <code>def</code> lines (e.g. <code>⚡ native-simd [pure]</code>, <code>🐍 python [fs_read]</code>)</td></tr>
+              <tr><td><code>textDocument/references</code></td><td>Cross-file whole-word references honoring <code>includeDeclaration</code></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="ai-skill"><code>llms.txt</code>, <code>llms-full.txt</code> &amp; Agent Skill (<code>SKILL.md</code>)</h3>
+        <p>Load compact rules via <code>sabik docs --llm</code> (&lt;5 KB / &lt;2,000 tokens) or full reference via <code>sabik docs --llm-full</code> (<a href="../llms.txt">/llms.txt</a> · <a href="../llms-full.txt">/llms-full.txt</a>). Install the portable Agent Skill for Antigravity, Claude Code, Cursor, Codex, or OpenCode:</p>
         <pre data-lang="bash" data-title="Add Sabik Skill to AI Agents" data-copy><code>npx skills add xarhang/sabik
-# Or copy manually into your agent skills folder:
+# Or copy manually:
 mkdir -p .agents/skills/sabik
 curl -fsSL https://raw.githubusercontent.com/xarhang/sabik/main/skills/sabik/SKILL.md \
   -o .agents/skills/sabik/SKILL.md</code></pre>
       </section>
 
+      <section id="fuzzing" class="docs-section">
+        <h2>9. Testing, Fuzzing &amp; Security Mutation Audit</h2>
+        <h3 id="fuzz-cli">Verified Differential Fuzzing &amp; PoC Bundles</h3>
+        <p><code>sabik test --fuzz</code> runs deterministic boundary cases against pure typed functions, checks C++20-vs-CPython parity, replays every candidate failure <strong>2× in isolated subprocesses</strong> to filter flaky reports, and exports standalone runnable PoCs when <code>--poc-dir</code> is set:</p>
+        <pre data-lang="bash" data-title="Run verified fuzzing with PoC export" data-copy><code>sabik test examples/hot_loop.pys --fuzz --poc-dir ./pocs
+# Each verified finding writes: repro.py, verify.sh, report.json</code></pre>
+
+        <h3 id="fuzz-5layer">5-Layer Suite &amp; Property-Based Soundness Fuzzer</h3>
+        <p><code>tests/phase7_five_layer_fuzz.rs</code> exercises frontend/formatter idempotency, cyclic-type stack safety, dual-compiler (<code>g++</code> &amp; <code>clang++</code>) <code>ASan</code>/<code>UBSan</code>/<code>TSan</code>, <code>parse_json</code> default-vs-<code>--embedded</code> differential parity, and stateful LSP/MCP fuzzing. <code>tests/phase11_tracks123.rs</code> adds a 60-program property-based strict soundness + C++20 parity fuzzer.</p>
+
+        <h3 id="fuzz-libfuzzer">5 Coverage-Guided <code>cargo-fuzz</code> Targets</h3>
+        <p>A standalone <code>fuzz/</code> workspace (<code>default-features = false</code>, LLVM hex-escaped <code>fuzz/sabik.dict</code>) runs nightly at <code>22:37 UTC</code> (<code>max-parallel: 1</code> Linux-only) across 5 targets: <code>fuzz_frontend_fmt</code>, <code>fuzz_codegen_cpp</code>, <code>fuzz_lsp_stateful</code>, <code>fuzz_mcp_jsonrpc</code>, and <code>fuzz_transformer_effects</code>.</p>
+
+        <h3 id="fuzz-mutation">Security &amp; Soundness Mutation Audit (<code>18/18 = 100.0%</code>)</h3>
+        <pre data-lang="bash" data-title="Run isolated mutation audit" data-copy><code>python3 scripts/mutation_audit.py --min-score 95
+# Mutates isolated temp copies (never touches your repo):
+# M01–M18 cover effects, sandbox hooks, realpath symlink checks, cycle guards,
+# formatter idempotency, METH_FASTCALL exact checks, LSP 16 MiB cap, CWE-94
+# Python/C++20 escaping, MCP CWE-22 traversal, sabik add CWE-88, and memfd_create.</code></pre>
+      </section>
+
       <section id="sandbox" class="docs-section">
-        <h2>8. Cross-OS Sandbox Security Model (<code>sabik run --sandbox</code>)</h2>
-        <p>Inside a forked child process (<code>pre_exec</code>) on Linux (<code>x86_64</code> and <code>aarch64</code>), Sabik layers 5 kernel &amp; runtime controls without affecting the parent <code>sabik</code> / <code>sabik mcp</code> process:</p>
+        <h2>10. Cross-OS Sandbox Security Model (<code>sabik run --sandbox</code>)</h2>
+        <h3 id="sandbox-linux">Linux 5-Layer Isolation (<code>x86_64</code> &amp; <code>aarch64</code>)</h3>
+        <p>Applied strictly inside the forked child (<code>pre_exec</code>) so the parent <code>sabik</code> / <code>sabik mcp</code> process is never poisoned:</p>
         <ul>
           <li><strong>Environment scrubbing:</strong> <code>env_clear()</code> strips host tokens/keys unless explicitly listed via <code>--allow-env</code>.</li>
           <li><strong>Resource caps (<code>setrlimit</code>):</strong> Limits CPU time (<code>--max-time-ms</code>), address space (<code>--max-mem-mb</code>), file write size (<code>RLIMIT_FSIZE</code> 64 MB), and open descriptors (<code>RLIMIT_NOFILE</code> 128).</li>
           <li><strong>Landlock LSM:</strong> Inode-based filesystem isolation (prevents symlink escapes to <code>/etc/passwd</code>) with explicit <code>--allow-read</code> and <code>--allow-write</code> paths.</li>
-          <li><strong>Seccomp-BPF:</strong> Kills foreign architectures and <code>x32</code>-ABI syscalls, always blocks <code>ptrace</code>, <code>io_uring_setup</code>, <code>memfd_create</code>, <code>execveat</code>, <code>process_vm_readv</code>/<code>writev</code>, <code>userfaultfd</code>, <code>bpf</code>, <code>unshare</code>, and <code>mount</code>, and blocks <code>socket</code> &amp; <code>socketpair</code> (TCP, UDP, UNIX sockets) when <code>--allow-net</code> is omitted.</li>
-          <li><strong>Closure-isolated audit hook:</strong> Deleted closure capturing immutable allowlists and real stdlib functions (<code>realpath</code>, <code>fspath</code>, <code>O_*</code> flags) blocking <code>ctypes</code>/<code>_ctypes</code>/<code>cffi</code>/<code>_winapi</code>, <code>os.system</code>/<code>popen</code>/<code>kill</code>/<code>fork</code>/<code>posix_spawn</code>, <code>fcntl.ioctl</code>, <code>winreg</code> mutations, and network events when <code>--allow-net</code> is omitted.</li>
+          <li><strong>Seccomp-BPF:</strong> Kills foreign architectures and <code>x32</code>-ABI syscalls; always denies <code>ptrace</code>, <code>io_uring_setup</code>, <code>memfd_create</code>, <code>execveat</code>, <code>process_vm_readv</code>/<code>writev</code>, <code>userfaultfd</code>, <code>bpf</code>, <code>unshare</code>, and <code>mount</code>; denies <code>socket</code> &amp; <code>socketpair</code> (TCP, UDP, UNIX sockets) when <code>--allow-net</code> is omitted.</li>
+          <li><strong>Closure-isolated audit hook:</strong> Immediately-invoked, deleted closure capturing immutable allowlists and real stdlib functions (<code>realpath</code>, <code>fspath</code>, <code>fsdecode</code>, <code>O_*</code> flags) blocking global tampering, symlink write escapes, <code>ctypes</code>/<code>_ctypes</code>/<code>cffi</code>/<code>_winapi</code>, <code>os.system</code>/<code>popen</code>/<code>kill</code>/<code>killpg</code>/<code>fork</code>/<code>posix_spawn</code>, <code>fcntl.ioctl</code>, <code>pty.fork</code>, <code>winreg</code> mutations, and network events (<code>socket.*</code>, <code>urllib</code>, <code>http.client</code>, <code>ftplib</code>, <code>smtplib</code>, <code>poplib</code>, <code>imaplib</code>, <code>telnetlib</code>, <code>nntplib</code>).</li>
         </ul>
+
+        <h3 id="sandbox-matrix">Cross-OS Enforcement Matrix</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>OS</th><th>Kernel / OS Controls</th><th>Runtime Controls</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Linux (<code>x86_64</code> / <code>aarch64</code>)</strong></td><td>Landlock LSM (FS/TCP), Seccomp-BPF (12 denied syscalls + <code>x32</code> kill), <code>setrlimit</code> (<code>CPU</code>/<code>AS</code>/<code>FSIZE</code>/<code>NOFILE</code>)</td><td><code>env_clear</code> + closure-isolated audit hook</td></tr>
+              <tr><td><strong>macOS</strong></td><td>Tightened Seatbelt (<code>sandbox-exec</code>: blocks <code>$HOME</code>, non-Python <code>process-exec</code>, network), <code>setrlimit</code>, parent wall-clock (<code>124</code>) &amp; RSS (<code>137</code>) watchdog</td><td><code>env_clear</code> + closure-isolated audit hook</td></tr>
+              <tr><td><strong>Windows</strong></td><td>Kernel AppContainer (automatic fallback if host Python lacks ACLs) + Full Job Object (<code>PROCESS_MEMORY</code>/<code>JOB_MEMORY</code>/<code>ACTIVE_PROCESS=4</code>/<code>UI_RESTRICTIONS</code>/<code>KILL_ON_JOB_CLOSE</code>) + timeout watchdog (<code>124</code>)</td><td><code>env_clear</code> + closure-isolated audit hook</td></tr>
+            </tbody>
+          </table>
+        </div>
         <div class="callout callout-warn">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-          <div>On macOS, <code>--sandbox</code> applies tightened Seatbelt (<code>sandbox-exec</code>, blocking <code>$HOME</code>, non-Python <code>process-exec</code>, and network) + <code>setrlimit</code> (<code>CPU</code>/<code>FSIZE</code>/<code>NOFILE</code>) + parent RSS/timeout watchdog (<code>137</code>/<code>124</code>); on Windows, it runs inside a kernel AppContainer (with automatic fallback) + Full Job Object (<code>PROCESS_MEMORY</code>/<code>JOB_MEMORY</code>/<code>ACTIVE_PROCESS=4</code>/<code>UI_RESTRICTIONS</code>/<code>KILL_ON_JOB_CLOSE</code>) + timeout watchdog (<code>124</code>). Only Linux provides unprivileged <code>Seccomp-BPF</code> syscall filtering. See <a href="https://github.com/xarhang/sabik/blob/main/SECURITY.md">SECURITY.md</a> for the complete threat model.</div>
+          <div><code>--sandbox</code> is not a substitute for a hardware microVM (e.g. Firecracker/gVisor) for hostile multi-tenant workloads. Only Linux provides unprivileged <code>Seccomp-BPF</code> syscall filtering. See <a href="https://github.com/xarhang/sabik/blob/main/SECURITY.md">SECURITY.md</a> for the complete threat model and reporting policy.</div>
         </div>
       </section>
     </main>
@@ -307,7 +617,7 @@ curl -fsSL https://raw.githubusercontent.com/xarhang/sabik/main/skills/sabik/SKI
     <div class="cmdk-dialog">
       <div class="cmdk-input-row">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-        <input id="cmdk-input" class="cmdk-input" type="search" placeholder="Search documentation, CLI commands, E001–E012..." aria-label="Search documentation">
+        <input id="cmdk-input" class="cmdk-input" type="search" placeholder="Search documentation, CLI commands, E001–E012, MCP tools..." aria-label="Search documentation">
         <kbd>Esc</kbd>
       </div>
       <div id="cmdk-results" class="cmdk-results"></div>
