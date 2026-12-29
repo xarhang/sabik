@@ -10,6 +10,8 @@ pub enum NativeType {
     StrView,
     SliceI64,
     SliceF64,
+    ListI64,
+    ListF64,
     Struct(ObjectShape),
     StructVal(ObjectShape),
     SliceStruct(ObjectShape),

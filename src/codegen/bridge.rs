@@ -12,8 +12,8 @@ fn ctypes_for_param(ty: &NativeType) -> String {
         NativeType::Bool => "_pys_ct.c_bool".to_string(),
         NativeType::Void => "None".to_string(),
         NativeType::StrView => "_PysStrView".to_string(),
-        NativeType::SliceI64 => "_PysSliceI64".to_string(),
-        NativeType::SliceF64 => "_PysSliceF64".to_string(),
+        NativeType::SliceI64 | NativeType::ListI64 => "_PysSliceI64".to_string(),
+        NativeType::SliceF64 | NativeType::ListF64 => "_PysSliceF64".to_string(),
         NativeType::Struct(sh) | NativeType::StructVal(sh) => {
             format!("_pys_ct.POINTER(_PysStruct_{})", sh.name)
         }
@@ -112,6 +112,24 @@ def _pys_buf_ptr(obj, slice_cls, expected_kind, writable):
         return slice_cls(_pys_ct.addressof(c_arr), len(mv)), (mv, c_arr)
     c_arr = (_pys_ct.c_char * mv.nbytes).from_buffer_copy(mv)
     return slice_cls(_pys_ct.addressof(c_arr), len(mv)), (mv, c_arr)
+def _pys_list_to_slice(obj, slice_cls, expected_kind):
+    if type(obj) is not list:
+        return None, None
+    try:
+        if expected_kind == "i64":
+            for _v in obj:
+                if not isinstance(_v, int) or _v > 9223372036854775807 or _v < -9223372036854775808:
+                    return None, None
+            arr = _pys_arr_t("q", obj)
+        else:
+            for _v in obj:
+                if isinstance(_v, bool):
+                    return None, None
+            arr = _pys_arr_t("d", obj)
+    except (TypeError, OverflowError):
+        return None, None
+    ptr, n = arr.buffer_info()
+    return slice_cls(ptr, n), arr
 "#,
     );
 
@@ -168,6 +186,8 @@ def _pys_buf_ptr(obj, slice_cls, expected_kind, writable):
                     | NativeType::Bool
                     | NativeType::SliceI64
                     | NativeType::SliceF64
+                    | NativeType::ListI64
+                    | NativeType::ListF64
                     | NativeType::Struct(_)
                     | NativeType::StructVal(_)
             )
@@ -238,6 +258,20 @@ def _pys_buf_ptr(obj, slice_cls, expected_kind, writable):
                     ));
                     call_args.push(format!("_sl_{}", p.name));
                 }
+                NativeType::ListI64 => {
+                    out.push_str(&format!(
+                        "        _sl_{n}, _ka_{n} = _pys_list_to_slice({n}, _PysSliceI64, \"i64\")\n        if _sl_{n} is None: return _fb({all_params})\n        _keepalive.append(_ka_{n})\n",
+                        n = p.name
+                    ));
+                    call_args.push(format!("_sl_{}", p.name));
+                }
+                NativeType::ListF64 => {
+                    out.push_str(&format!(
+                        "        _sl_{n}, _ka_{n} = _pys_list_to_slice({n}, _PysSliceF64, \"f64\")\n        if _sl_{n} is None: return _fb({all_params})\n        _keepalive.append(_ka_{n})\n",
+                        n = p.name
+                    ));
+                    call_args.push(format!("_sl_{}", p.name));
+                }
                 NativeType::Struct(sh) | NativeType::StructVal(sh) => {
                     for f in &sh.fields {
                         if f.ty == crate::frontend::types::PysType::Int {
@@ -294,6 +328,11 @@ def _pys_buf_ptr(obj, slice_cls, expected_kind, writable):
         out.push_str(&format!(
             "        if _trap.status == 4: raise ValueError(f\"invalid value at {file_disp_esc}:{{_trap.pys_line}}:{{_trap.pys_col}}\")\n"
         ));
+        for p in &spec.params {
+            if p.mutates && matches!(p.ty, NativeType::ListI64 | NativeType::ListF64) {
+                out.push_str(&format!("        {n}[:] = _ka_{n}\n", n = p.name));
+            }
+        }
         if let NativeType::Struct(sh) | NativeType::StructVal(sh) = &spec.ret {
             let entries: Vec<String> = sh
                 .fields

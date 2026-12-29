@@ -112,7 +112,7 @@ impl<'a> TypeChecker<'a> {
                     if let Expr::Call(call) = a.value.as_ref() {
                         if a.targets.len() == 1 {
                             if let Expr::Name(lhs_name) = &a.targets[0] {
-                                if matches!(call.func.as_ref(), Expr::Name(n) if matches!(n.id.as_str(), "TypeVar" | "ParamSpec"))
+                                if matches!(call.func.as_ref(), Expr::Name(n) if matches!(n.id.as_str(), "TypeVar" | "ParamSpec" | "TypeVarTuple"))
                                 {
                                     self.env.define(
                                         lhs_name.id.to_string(),
@@ -778,7 +778,7 @@ impl<'a> TypeChecker<'a> {
                         .as_deref()
                         .map(|r| {
                             let rt = self.resolve_type_expr(r);
-                            if m.is_async {
+                            if m.is_async && !matches!(rt, PysType::AsyncIterable(_)) {
                                 PysType::Awaitable(Box::new(rt))
                             } else {
                                 rt
@@ -1168,7 +1168,7 @@ impl<'a> TypeChecker<'a> {
 
         let return_type = if let Some(ret) = &f.returns {
             let resolved = self.resolve_type_expr(ret);
-            if f.is_async {
+            if f.is_async && !matches!(resolved, PysType::AsyncIterable(_)) {
                 PysType::Awaitable(Box::new(resolved))
             } else {
                 resolved
@@ -1239,7 +1239,7 @@ impl<'a> TypeChecker<'a> {
                 let prev_exp_ret = self.current_fn_expected_ret.clone();
                 let exp_ret = f.returns.as_deref().map(|r| {
                     let rt = self.resolve_type_expr(r);
-                    if f.is_async {
+                    if f.is_async && !matches!(rt, PysType::AsyncIterable(_)) {
                         PysType::Awaitable(Box::new(rt))
                     } else {
                         rt
@@ -1538,10 +1538,14 @@ impl<'a> TypeChecker<'a> {
                 }
             }
             // Definite-return verification: non-None/non-Any functions must return on every path
-            if !matches!(
-                expected_ret,
-                PysType::NoneType | PysType::Any | PysType::Unknown | PysType::Never
-            ) && !is_stub_body(&f.body)
+            let is_gen =
+                matches!(expected_ret, PysType::AsyncIterable(_)) || body_contains_yield(&f.body);
+            if !is_gen
+                && !matches!(
+                    expected_ret,
+                    PysType::NoneType | PysType::Any | PysType::Unknown | PysType::Never
+                )
+                && !is_stub_body(&f.body)
                 && !stmts_always_return(&f.body, &self.exhaustive_match_starts)
             {
                 let pos = self
@@ -1818,13 +1822,28 @@ impl<'a> TypeChecker<'a> {
                     }
                 }
                 let iter_ty = self.infer_expr(&f.iter, None);
-                let elem_ty = match iter_ty {
-                    PysType::List(t) | PysType::Set(t) => *t,
-                    PysType::I64Array => PysType::Int,
-                    PysType::F64Array => PysType::Float,
-                    PysType::Str => PysType::Str,
-                    PysType::Dict(k, _) => *k,
-                    _ => PysType::Any,
+                let elem_ty = if f.is_async {
+                    match &iter_ty {
+                        PysType::AsyncIterable(t) => (**t).clone(),
+                        PysType::Class(cname) => self
+                            .env
+                            .lookup_class_method(cname, "__aiter__")
+                            .map(|m| match &m.return_type {
+                                PysType::AsyncIterable(t) => (**t).clone(),
+                                other => other.clone(),
+                            })
+                            .unwrap_or(PysType::Any),
+                        _ => PysType::Any,
+                    }
+                } else {
+                    match iter_ty {
+                        PysType::List(t) | PysType::Set(t) => *t,
+                        PysType::I64Array => PysType::Int,
+                        PysType::F64Array => PysType::Float,
+                        PysType::Str => PysType::Str,
+                        PysType::Dict(k, _) => *k,
+                        _ => PysType::Any,
+                    }
                 };
                 self.bind_loop_target(&f.target, &elem_ty);
                 for s in &f.body {
@@ -1848,6 +1867,15 @@ impl<'a> TypeChecker<'a> {
                 for item in &w.items {
                     let ctx_ty = self.infer_expr(&item.context_expr, None);
                     let enter_ty = match &ctx_ty {
+                        PysType::Class(cname) if w.is_async => self
+                            .env
+                            .lookup_class_method(cname, "__aenter__")
+                            .map(|m| match &m.return_type {
+                                PysType::Awaitable(inner) => (**inner).clone(),
+                                other => other.clone(),
+                            })
+                            .filter(|rt| !matches!(rt, PysType::Unknown | PysType::Any))
+                            .unwrap_or_else(|| ctx_ty.clone()),
                         PysType::Class(cname) => self
                             .env
                             .lookup_class_method(cname, "__enter__")
@@ -3823,7 +3851,27 @@ impl<'a> TypeChecker<'a> {
                         }
                         "set" | "Set" => PysType::Set(Box::new(self.resolve_type_expr(&s.slice))),
                         "Optional" => PysType::optional(self.resolve_type_expr(&s.slice)),
-                        "Final" | "Required" | "NotRequired" => self.resolve_type_expr(&s.slice),
+                        "Final" | "Required" | "NotRequired" | "Unpack" => {
+                            self.resolve_type_expr(&s.slice)
+                        }
+                        "AsyncGenerator" | "AsyncIterable" | "AsyncIterator" => {
+                            let y = match s.slice.as_ref() {
+                                Expr::Tuple(t) if !t.elts.is_empty() => {
+                                    self.resolve_type_expr(&t.elts[0])
+                                }
+                                other => self.resolve_type_expr(other),
+                            };
+                            PysType::AsyncIterable(Box::new(y))
+                        }
+                        "Generator" | "Iterable" | "Iterator" => {
+                            let y = match s.slice.as_ref() {
+                                Expr::Tuple(t) if !t.elts.is_empty() => {
+                                    self.resolve_type_expr(&t.elts[0])
+                                }
+                                other => self.resolve_type_expr(other),
+                            };
+                            PysType::List(Box::new(y))
+                        }
                         "TypeGuard" => {
                             PysType::TypeGuard(Box::new(self.resolve_type_expr(&s.slice)))
                         }
@@ -3883,6 +3931,10 @@ impl<'a> TypeChecker<'a> {
                             PysType::Dict(Box::new(PysType::Any), Box::new(PysType::Any))
                         }
                         "tuple" | "Tuple" => {
+                            let is_unpack = |e: &Expr| -> bool {
+                                matches!(e, Expr::Starred(_))
+                                    || matches!(e, Expr::Subscript(sub) if matches!(sub.value.as_ref(), Expr::Name(n) if n.id.as_str() == "Unpack"))
+                            };
                             if let Expr::Tuple(t) = s.slice.as_ref() {
                                 if t.elts.len() == 2
                                     && matches!(t.elts[1], Expr::EllipsisLiteral(_))
@@ -3890,8 +3942,13 @@ impl<'a> TypeChecker<'a> {
                                     let inner = self.resolve_type_expr(&t.elts[0]);
                                     return PysType::VarTuple(Box::new(inner));
                                 }
+                                if t.elts.iter().any(is_unpack) {
+                                    return PysType::VarTuple(Box::new(PysType::Any));
+                                }
                                 let ts = t.elts.iter().map(|e| self.resolve_type_expr(e)).collect();
                                 PysType::Tuple(ts)
+                            } else if is_unpack(s.slice.as_ref()) {
+                                PysType::VarTuple(Box::new(PysType::Any))
                             } else {
                                 PysType::Tuple(vec![self.resolve_type_expr(&s.slice)])
                             }
@@ -4016,6 +4073,57 @@ fn is_overload_decorated(decs: &[ast::Decorator]) -> bool {
         Expr::Attribute(a) => a.attr.as_str() == "overload",
         _ => false,
     })
+}
+
+fn body_contains_yield(stmts: &[Stmt]) -> bool {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Expr(e) if matches!(e.value.as_ref(), Expr::Yield(_) | Expr::YieldFrom(_)) => {
+                return true;
+            }
+            Stmt::If(i) => {
+                if body_contains_yield(&i.body)
+                    || i.elif_else_clauses
+                        .iter()
+                        .any(|c| body_contains_yield(&c.body))
+                {
+                    return true;
+                }
+            }
+            Stmt::For(f) => {
+                if body_contains_yield(&f.body) || body_contains_yield(&f.orelse) {
+                    return true;
+                }
+            }
+            Stmt::While(w) => {
+                if body_contains_yield(&w.body) || body_contains_yield(&w.orelse) {
+                    return true;
+                }
+            }
+            Stmt::With(w) => {
+                if body_contains_yield(&w.body) {
+                    return true;
+                }
+            }
+            Stmt::Try(t) => {
+                if body_contains_yield(&t.body)
+                    || t.handlers.iter().any(|h| {
+                        let ast::ExceptHandler::ExceptHandler(eh) = h;
+                        body_contains_yield(&eh.body)
+                    })
+                    || body_contains_yield(&t.orelse)
+                    || body_contains_yield(&t.finalbody)
+                {
+                    return true;
+                }
+            }
+            Stmt::Match(m) if m.cases.iter().any(|c| body_contains_yield(&c.body)) => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn is_stub_body(stmts: &[Stmt]) -> bool {

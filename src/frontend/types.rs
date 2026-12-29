@@ -121,6 +121,7 @@ pub enum PysType {
         ret: Box<PysType>,
     },
     Awaitable(Box<PysType>),
+    AsyncIterable(Box<PysType>),
     Literal(Vec<LiteralValue>),
     Protocol(ProtocolShape),
     Object(ObjectShape),
@@ -221,6 +222,7 @@ impl PysType {
                 PysType::union(ts.iter().map(|t| t.substitute(bindings)).collect())
             }
             PysType::Awaitable(a) => PysType::Awaitable(Box::new(a.substitute(bindings))),
+            PysType::AsyncIterable(a) => PysType::AsyncIterable(Box::new(a.substitute(bindings))),
             PysType::TypeGuard(a) => PysType::TypeGuard(Box::new(a.substitute(bindings))),
             PysType::TypeIs(a) => PysType::TypeIs(Box::new(a.substitute(bindings))),
             PysType::Callable { params, ret } => PysType::Callable {
@@ -264,6 +266,9 @@ impl PysType {
                 }
             }
             (PysType::Awaitable(p), PysType::Awaitable(a)) => Self::unify_type_vars(p, a, bindings),
+            (PysType::AsyncIterable(p), PysType::AsyncIterable(a)) => {
+                Self::unify_type_vars(p, a, bindings)
+            }
             (PysType::Union(ps), a) => {
                 for p in ps {
                     if matches!(p, PysType::TypeVar(_)) && !matches!(a, PysType::NoneType) {
@@ -283,6 +288,7 @@ impl PysType {
             | PysType::Set(t)
             | PysType::VarTuple(t)
             | PysType::Awaitable(t)
+            | PysType::AsyncIterable(t)
             | PysType::TypeGuard(t)
             | PysType::TypeIs(t) => t.contains_type_var(),
             PysType::Dict(k, v) => k.contains_type_var() || v.contains_type_var(),
@@ -393,6 +399,7 @@ impl PysType {
             (PysType::Protocol(a), PysType::Protocol(b)) => a.name == b.name,
             (PysType::Callable { .. }, PysType::Callable { .. }) => true,
             (PysType::Awaitable(a), PysType::Awaitable(b)) => a.is_assignable_to(b),
+            (PysType::AsyncIterable(a), PysType::AsyncIterable(b)) => a.is_assignable_to(b),
             (PysType::NewType(a, _), PysType::NewType(b, _)) => a == b,
             (PysType::NewType(_, base), other) => base.is_assignable_to(other),
             (PysType::Class(a), PysType::Class(b)) => a == b || b == "object",
@@ -443,6 +450,9 @@ impl PysType {
             }
             PysType::Awaitable(inner) => {
                 format!("Awaitable[{}]", inner.canonical_python_annotation())
+            }
+            PysType::AsyncIterable(inner) => {
+                format!("AsyncIterator[{}]", inner.canonical_python_annotation())
             }
             PysType::Literal(vals) => {
                 let parts: Vec<String> = vals.iter().map(|v| v.python_repr()).collect();
@@ -603,6 +613,14 @@ impl TypeEnv {
             "StrEnum",
             "IntEnum",
             "Awaitable",
+            "AsyncGenerator",
+            "AsyncIterable",
+            "AsyncIterator",
+            "Generator",
+            "Iterable",
+            "Iterator",
+            "TypeVarTuple",
+            "Unpack",
             "dataclass",
             "i64_array",
             "f64_array",

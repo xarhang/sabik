@@ -27,8 +27,8 @@ Sabik (`sabik`) is a strict static type checker and hybrid C++20 hot-loop compil
 4. **Strict Checking & Narrowing:**
    - Function params require annotations (`E003`, `--fix` patches); `Final`/mismatch reassignment emits `E002`; definite-return enforced.
    - Narrowing: `is None`/`is not None`, `isinstance`, `TypeGuard`/`TypeIs`, `not`/`and`/`or`, `assert`, `match`/`case` (with `Enum`/`Literal` exhaustiveness).
-   - Supports `Literal`, `type Alias`, `NewType`, `Enum`/`StrEnum`/`IntEnum`, `Generic`/`ParamSpec`/`Concatenate`, `@overload`, `Self`, `TypedDict(total=False)`/`Required`/`NotRequired`, `Protocol`, `@dataclass`, `tuple[T,...]`, strict `Callable`, unpacking, `@property`/`@classmethod`/`@staticmethod`, `*args`/`**kwargs`, `with`/`except`, `SetComp`/`DictComp`, strict kwargs (`E006`), 15 stdlib stubs, & PEP 561 `.venv` `-stubs`/`py.typed`.
-   - `async def` returns `Awaitable[T]`; `await x` unwraps `T`. Local `.pys` pkgs support relative imports & auto-stage C++20 bridges.
+   - Supports `Literal`, `type Alias`, `NewType`, `Enum`/`StrEnum`/`IntEnum`, `Generic`/`ParamSpec`/`TypeVarTuple`/`Unpack`, `@overload`, `Self`, `TypedDict(total=False)`/`Required`/`NotRequired`, `Protocol`, `@dataclass`, `tuple[T,...]`, strict `Callable`, unpacking, `@property`/`@classmethod`/`@staticmethod`, `*args`/`**kwargs`, `with`/`except`, `SetComp`/`DictComp`, strict kwargs (`E006`), 31 stdlib stubs, & PEP 561 `.venv` `-stubs`/`py.typed`.
+   - `async def`/`for`/`with` & `AsyncGenerator` handled. Local `.pys` pkgs support relative imports & auto-stage C++20 bridges.
 5. **Typed Buffers & Boundary Parsing:**
    - `i64_array([...])`, `f64_array([...])`, and 64-bit C-contiguous `memoryview` / NumPy buffers pass zero-copy to native C++20 loops.
    - `parse_json[T](raw)` validates `interface`, `dict[K, V]`, `list[T]`, `T | None`, and primitives (`E009` on mismatch; uses Rust `serde_json` under `--embedded`).
@@ -37,7 +37,7 @@ Sabik (`sabik`) is a strict static type checker and hybrid C++20 hot-loop compil
    - `@pure` rejects transitive side effects (`fs_read`, `fs_write`, `net`, `env`, `subprocess`, `ffi_ctypes`, `dynamic_exec`) (`E011`).
    - `@allow("fs_read")` limits transitive effects to the declared capabilities (`E011`).
    - `for i in par_range(n):` allows loop-local nested loops, `out[i]`, 2D `out[i * cols + j]`, `min`/`max` & `@fast_math` float `+=` reductions; rejects races & `out[j]` (`E012`).
-   - C++20 lowers `break`/`continue`, ternary, chained cmp, `for x in arr:`, extended `math.*`, `min`/`max`, and struct/buffer helpers (`METH_FASTCALL` `Py_buffer`/structs if `Python.h` found, else `ctypes` + `array.array` fast-path).
+   - C++20 lowers `break`/`continue`, ternary, chained cmp, `for x in arr:`, extended `math.*`, `min`/`max`, and list/struct/buffer helpers (`METH_FASTCALL` `Py_buffer`/lists/structs if `Python.h` found, else `ctypes` + `array.array` fast-path).
 
 ## CLI Commands
 - `sabik docs [--llm | --llm-full]` — print concise or complete AI-readable docs.

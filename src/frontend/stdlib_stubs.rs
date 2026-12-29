@@ -55,7 +55,7 @@ fn insert_method(
     methods.insert(name.to_string(), sig);
 }
 
-/// Built-in compact stdlib stubs for the 15 most common Python standard library modules.
+/// Built-in compact stdlib stubs for 31 common Python standard library modules.
 /// Local project files (`.pys`/`.pyi`/`.py`) always take precedence over these fallbacks.
 pub fn builtin_stdlib_stub(module_name: &str) -> Option<ModuleExportStub> {
     let mut stub = ModuleExportStub::default();
@@ -651,6 +651,517 @@ pub fn builtin_stdlib_stub(module_name: &str) -> Option<ModuleExportStub> {
                 "gather",
                 vec![],
                 PysType::Awaitable(Box::new(PysType::List(Box::new(PysType::Any)))),
+                true,
+                true,
+            );
+            insert_fn(
+                &mut stub,
+                "create_task",
+                vec![p("coro", PysType::Any, false)],
+                PysType::Class("Task".to_string()),
+                false,
+                true,
+            );
+            insert_fn(
+                &mut stub,
+                "wait_for",
+                vec![
+                    p("fut", PysType::Any, false),
+                    p("timeout", PysType::optional(PysType::Float), true),
+                ],
+                PysType::Awaitable(Box::new(PysType::Any)),
+                false,
+                false,
+            );
+            insert_fn(
+                &mut stub,
+                "to_thread",
+                vec![p("func", PysType::Any, false)],
+                PysType::Awaitable(Box::new(PysType::Any)),
+                true,
+                true,
+            );
+            for cls in ["Task", "Queue", "Lock", "Event", "Semaphore"] {
+                stub.classes.insert(cls.to_string(), BTreeMap::new());
+                insert_fn(
+                    &mut stub,
+                    cls,
+                    vec![],
+                    PysType::Class(cls.to_string()),
+                    true,
+                    true,
+                );
+            }
+        }
+        "logging" => {
+            for fn_name in [
+                "debug",
+                "info",
+                "warning",
+                "error",
+                "critical",
+                "exception",
+                "basicConfig",
+            ] {
+                insert_fn(&mut stub, fn_name, vec![], PysType::NoneType, true, true);
+            }
+            insert_fn(
+                &mut stub,
+                "getLogger",
+                vec![p("name", PysType::optional(PysType::Str), true)],
+                PysType::Class("Logger".to_string()),
+                false,
+                false,
+            );
+            let mut lm = BTreeMap::new();
+            for m in ["debug", "info", "warning", "error", "critical", "exception"] {
+                lm.insert(
+                    m.to_string(),
+                    fn_sig(
+                        m,
+                        vec![p("self", PysType::Class("Logger".to_string()), false)],
+                        PysType::NoneType,
+                        true,
+                        true,
+                    ),
+                );
+            }
+            stub.classes.insert("Logger".to_string(), BTreeMap::new());
+            stub.class_methods.insert("Logger".to_string(), lm);
+        }
+        "csv" => {
+            insert_fn(
+                &mut stub,
+                "reader",
+                vec![p("csvfile", PysType::Any, false)],
+                PysType::Any,
+                true,
+                true,
+            );
+            insert_fn(
+                &mut stub,
+                "writer",
+                vec![p("csvfile", PysType::Any, false)],
+                PysType::Any,
+                true,
+                true,
+            );
+            insert_fn(
+                &mut stub,
+                "DictReader",
+                vec![p("f", PysType::Any, false)],
+                PysType::Any,
+                true,
+                true,
+            );
+            insert_fn(
+                &mut stub,
+                "DictWriter",
+                vec![
+                    p("f", PysType::Any, false),
+                    p("fieldnames", PysType::Any, false),
+                ],
+                PysType::Any,
+                true,
+                true,
+            );
+        }
+        "sqlite3" => {
+            insert_fn(
+                &mut stub,
+                "connect",
+                vec![p("database", PysType::Any, false)],
+                PysType::Class("Connection".to_string()),
+                true,
+                true,
+            );
+            let mut cm = BTreeMap::new();
+            insert_method(
+                &mut cm,
+                "execute",
+                vec![
+                    p("self", PysType::Class("Connection".to_string()), false),
+                    p("sql", PysType::Str, false),
+                ],
+                PysType::Class("Cursor".to_string()),
+                MethodKind::Instance,
+            );
+            insert_method(
+                &mut cm,
+                "commit",
+                vec![p("self", PysType::Class("Connection".to_string()), false)],
+                PysType::NoneType,
+                MethodKind::Instance,
+            );
+            insert_method(
+                &mut cm,
+                "close",
+                vec![p("self", PysType::Class("Connection".to_string()), false)],
+                PysType::NoneType,
+                MethodKind::Instance,
+            );
+            insert_method(
+                &mut cm,
+                "cursor",
+                vec![p("self", PysType::Class("Connection".to_string()), false)],
+                PysType::Class("Cursor".to_string()),
+                MethodKind::Instance,
+            );
+            stub.classes
+                .insert("Connection".to_string(), BTreeMap::new());
+            stub.class_methods.insert("Connection".to_string(), cm);
+
+            let mut cur_m = BTreeMap::new();
+            insert_method(
+                &mut cur_m,
+                "fetchone",
+                vec![p("self", PysType::Class("Cursor".to_string()), false)],
+                PysType::Any,
+                MethodKind::Instance,
+            );
+            insert_method(
+                &mut cur_m,
+                "fetchall",
+                vec![p("self", PysType::Class("Cursor".to_string()), false)],
+                PysType::List(Box::new(PysType::Any)),
+                MethodKind::Instance,
+            );
+            insert_method(
+                &mut cur_m,
+                "execute",
+                vec![
+                    p("self", PysType::Class("Cursor".to_string()), false),
+                    p("sql", PysType::Str, false),
+                ],
+                PysType::Class("Cursor".to_string()),
+                MethodKind::Instance,
+            );
+            stub.classes.insert("Cursor".to_string(), BTreeMap::new());
+            stub.class_methods.insert("Cursor".to_string(), cur_m);
+        }
+        "tempfile" => {
+            insert_fn(&mut stub, "gettempdir", vec![], PysType::Str, false, false);
+            insert_fn(&mut stub, "mkdtemp", vec![], PysType::Str, true, true);
+            insert_fn(
+                &mut stub,
+                "TemporaryDirectory",
+                vec![],
+                PysType::Any,
+                true,
+                true,
+            );
+            insert_fn(
+                &mut stub,
+                "NamedTemporaryFile",
+                vec![],
+                PysType::Any,
+                true,
+                true,
+            );
+        }
+        "shutil" => {
+            for fn_name in ["copy", "copy2", "copytree", "move"] {
+                insert_fn(
+                    &mut stub,
+                    fn_name,
+                    vec![p("src", PysType::Any, false), p("dst", PysType::Any, false)],
+                    PysType::Str,
+                    true,
+                    true,
+                );
+            }
+            insert_fn(
+                &mut stub,
+                "rmtree",
+                vec![p("path", PysType::Any, false)],
+                PysType::NoneType,
+                true,
+                true,
+            );
+            insert_fn(
+                &mut stub,
+                "which",
+                vec![p("cmd", PysType::Str, false)],
+                PysType::optional(PysType::Str),
+                true,
+                true,
+            );
+        }
+        "io" => {
+            for cls in ["StringIO", "BytesIO"] {
+                stub.classes.insert(cls.to_string(), BTreeMap::new());
+                insert_fn(
+                    &mut stub,
+                    cls,
+                    vec![p("initial_value", PysType::Any, true)],
+                    PysType::Class(cls.to_string()),
+                    false,
+                    false,
+                );
+                let mut ms = BTreeMap::new();
+                let val_ty = if cls == "StringIO" {
+                    PysType::Str
+                } else {
+                    PysType::Bytes
+                };
+                insert_method(
+                    &mut ms,
+                    "getvalue",
+                    vec![p("self", PysType::Class(cls.to_string()), false)],
+                    val_ty.clone(),
+                    MethodKind::Instance,
+                );
+                insert_method(
+                    &mut ms,
+                    "read",
+                    vec![
+                        p("self", PysType::Class(cls.to_string()), false),
+                        p("size", PysType::Int, true),
+                    ],
+                    val_ty,
+                    MethodKind::Instance,
+                );
+                insert_method(
+                    &mut ms,
+                    "write",
+                    vec![
+                        p("self", PysType::Class(cls.to_string()), false),
+                        p("s", PysType::Any, false),
+                    ],
+                    PysType::Int,
+                    MethodKind::Instance,
+                );
+                insert_method(
+                    &mut ms,
+                    "close",
+                    vec![p("self", PysType::Class(cls.to_string()), false)],
+                    PysType::NoneType,
+                    MethodKind::Instance,
+                );
+                stub.class_methods.insert(cls.to_string(), ms);
+            }
+        }
+        "uuid" => {
+            stub.classes.insert("UUID".to_string(), BTreeMap::new());
+            for fn_name in ["uuid1", "uuid4"] {
+                insert_fn(
+                    &mut stub,
+                    fn_name,
+                    vec![],
+                    PysType::Class("UUID".to_string()),
+                    true,
+                    true,
+                );
+            }
+            insert_fn(
+                &mut stub,
+                "UUID",
+                vec![p("hex", PysType::optional(PysType::Str), true)],
+                PysType::Class("UUID".to_string()),
+                false,
+                true,
+            );
+        }
+        "decimal" => {
+            stub.classes.insert("Decimal".to_string(), BTreeMap::new());
+            insert_fn(
+                &mut stub,
+                "Decimal",
+                vec![p("value", PysType::Any, true)],
+                PysType::Class("Decimal".to_string()),
+                false,
+                false,
+            );
+            insert_fn(&mut stub, "getcontext", vec![], PysType::Any, false, false);
+        }
+        "base64" => {
+            for fn_name in [
+                "b64encode",
+                "b64decode",
+                "urlsafe_b64encode",
+                "urlsafe_b64decode",
+            ] {
+                insert_fn(
+                    &mut stub,
+                    fn_name,
+                    vec![p("s", PysType::Any, false)],
+                    PysType::Bytes,
+                    true,
+                    true,
+                );
+            }
+        }
+        "urllib.parse" => {
+            for fn_name in ["quote", "quote_plus", "unquote", "unquote_plus"] {
+                insert_fn(
+                    &mut stub,
+                    fn_name,
+                    vec![p("string", PysType::Str, false)],
+                    PysType::Str,
+                    true,
+                    true,
+                );
+            }
+            insert_fn(
+                &mut stub,
+                "urlencode",
+                vec![p("query", PysType::Any, false)],
+                PysType::Str,
+                true,
+                true,
+            );
+            insert_fn(
+                &mut stub,
+                "urlparse",
+                vec![p("url", PysType::Str, false)],
+                PysType::Any,
+                true,
+                true,
+            );
+            insert_fn(
+                &mut stub,
+                "urljoin",
+                vec![
+                    p("base", PysType::Str, false),
+                    p("url", PysType::Str, false),
+                ],
+                PysType::Str,
+                true,
+                false,
+            );
+            insert_fn(
+                &mut stub,
+                "parse_qs",
+                vec![p("qs", PysType::Str, false)],
+                PysType::Dict(
+                    Box::new(PysType::Str),
+                    Box::new(PysType::List(Box::new(PysType::Str))),
+                ),
+                true,
+                true,
+            );
+        }
+        "urllib.request" => {
+            insert_fn(
+                &mut stub,
+                "urlopen",
+                vec![p("url", PysType::Any, false)],
+                PysType::Any,
+                true,
+                true,
+            );
+            insert_fn(
+                &mut stub,
+                "Request",
+                vec![p("url", PysType::Str, false)],
+                PysType::Any,
+                true,
+                true,
+            );
+        }
+        "http" => {
+            stub.classes
+                .insert("HTTPStatus".to_string(), BTreeMap::new());
+            stub.classes
+                .insert("HTTPMethod".to_string(), BTreeMap::new());
+        }
+        "http.client" => {
+            stub.classes
+                .insert("HTTPConnection".to_string(), BTreeMap::new());
+            stub.classes
+                .insert("HTTPSConnection".to_string(), BTreeMap::new());
+            stub.classes
+                .insert("HTTPResponse".to_string(), BTreeMap::new());
+            insert_fn(
+                &mut stub,
+                "HTTPConnection",
+                vec![p("host", PysType::Str, false)],
+                PysType::Class("HTTPConnection".to_string()),
+                true,
+                true,
+            );
+            insert_fn(
+                &mut stub,
+                "HTTPSConnection",
+                vec![p("host", PysType::Str, false)],
+                PysType::Class("HTTPSConnection".to_string()),
+                true,
+                true,
+            );
+        }
+        "subprocess" => {
+            insert_fn(
+                &mut stub,
+                "run",
+                vec![p("args", PysType::Any, false)],
+                PysType::Class("CompletedProcess".to_string()),
+                true,
+                true,
+            );
+            insert_fn(
+                &mut stub,
+                "check_output",
+                vec![p("args", PysType::Any, false)],
+                PysType::Any,
+                true,
+                true,
+            );
+            insert_fn(
+                &mut stub,
+                "call",
+                vec![p("args", PysType::Any, false)],
+                PysType::Int,
+                true,
+                true,
+            );
+            let mut cp_attrs = BTreeMap::new();
+            cp_attrs.insert("returncode".to_string(), PysType::Int);
+            cp_attrs.insert("stdout".to_string(), PysType::Any);
+            cp_attrs.insert("stderr".to_string(), PysType::Any);
+            stub.classes
+                .insert("CompletedProcess".to_string(), cp_attrs);
+        }
+        "dataclasses" => {
+            insert_fn(
+                &mut stub,
+                "dataclass",
+                vec![p("cls", PysType::Any, true)],
+                PysType::Any,
+                true,
+                true,
+            );
+            insert_fn(&mut stub, "field", vec![], PysType::Any, true, true);
+            insert_fn(
+                &mut stub,
+                "asdict",
+                vec![p("obj", PysType::Any, false)],
+                PysType::Dict(Box::new(PysType::Str), Box::new(PysType::Any)),
+                true,
+                true,
+            );
+            insert_fn(
+                &mut stub,
+                "fields",
+                vec![p("class_or_instance", PysType::Any, false)],
+                PysType::VarTuple(Box::new(PysType::Any)),
+                false,
+                false,
+            );
+        }
+        "copy" => {
+            insert_fn(
+                &mut stub,
+                "copy",
+                vec![p("x", PysType::Any, false)],
+                PysType::Any,
+                false,
+                false,
+            );
+            insert_fn(
+                &mut stub,
+                "deepcopy",
+                vec![p("x", PysType::Any, false)],
+                PysType::Any,
                 true,
                 true,
             );

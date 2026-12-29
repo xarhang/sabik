@@ -27,6 +27,8 @@ fn pys_to_native_type(ty: &PysType) -> Option<NativeType> {
             Some(NativeType::Struct(shape.clone()))
         }
         PysType::List(inner) => match inner.as_ref() {
+            PysType::Int => Some(NativeType::ListI64),
+            PysType::Float => Some(NativeType::ListF64),
             PysType::Object(shape) if shape.is_all_native_scalars() => {
                 Some(NativeType::SliceStruct(shape.clone()))
             }
@@ -43,8 +45,8 @@ fn c_type_name(ty: &NativeType) -> String {
         NativeType::Bool => "bool".to_string(),
         NativeType::Void => "void".to_string(),
         NativeType::StrView => "PysStrView".to_string(),
-        NativeType::SliceI64 => "PysSliceI64".to_string(),
-        NativeType::SliceF64 => "PysSliceF64".to_string(),
+        NativeType::SliceI64 | NativeType::ListI64 => "PysSliceI64".to_string(),
+        NativeType::SliceF64 | NativeType::ListF64 => "PysSliceF64".to_string(),
         NativeType::Struct(s) | NativeType::StructVal(s) => format!("PysStruct_{}", s.name),
         NativeType::SliceStruct(s) => format!("PysSliceStruct_{}", s.name),
     }
@@ -635,7 +637,7 @@ pub fn generate_cpp_regions(
         }
         cpp.push_str("}\n");
 
-        // Optional CPython C-API `METH_FASTCALL` shim for scalar, buffer, and scalar-struct functions (~40-60ns vs ~939ns ctypes)
+        // Optional CPython C-API `METH_FASTCALL` shim for scalar, buffer, list, and scalar-struct functions (~40-60ns vs ~939ns ctypes)
         let supports_fastcall = params.iter().all(|p| {
             matches!(
                 p.ty,
@@ -644,6 +646,8 @@ pub fn generate_cpp_regions(
                     | NativeType::Bool
                     | NativeType::SliceI64
                     | NativeType::SliceF64
+                    | NativeType::ListI64
+                    | NativeType::ListF64
                     | NativeType::Struct(_)
                     | NativeType::StructVal(_)
             )
@@ -1005,8 +1009,8 @@ impl<'a> FnCppEmitter<'a> {
                         return;
                     };
                     let elem_ty = match arr_ty {
-                        NativeType::SliceI64 => NativeType::I64,
-                        NativeType::SliceF64 => NativeType::F64,
+                        NativeType::SliceI64 | NativeType::ListI64 => NativeType::I64,
+                        NativeType::SliceF64 | NativeType::ListF64 => NativeType::F64,
                         NativeType::SliceStruct(ref sh) => NativeType::StructVal(sh.clone()),
                         _ => {
                             self.ok = false;
@@ -1485,7 +1489,7 @@ impl<'a> FnCppEmitter<'a> {
             Expr::Subscript(s) => {
                 let (vc, vt) = self.emit_expr(&s.value)?;
                 match vt {
-                    NativeType::SliceI64 => {
+                    NativeType::SliceI64 | NativeType::ListI64 => {
                         let (ic, _) = self.emit_expr(&s.slice)?;
                         Some((
                             format!(
@@ -1494,7 +1498,7 @@ impl<'a> FnCppEmitter<'a> {
                             NativeType::I64,
                         ))
                     }
-                    NativeType::SliceF64 => {
+                    NativeType::SliceF64 | NativeType::ListF64 => {
                         let (ic, _) = self.emit_expr(&s.slice)?;
                         Some((
                             format!(
@@ -1752,6 +1756,8 @@ impl<'a> FnCppEmitter<'a> {
                             at,
                             NativeType::SliceI64
                                 | NativeType::SliceF64
+                                | NativeType::ListI64
+                                | NativeType::ListF64
                                 | NativeType::StrView
                                 | NativeType::SliceStruct(_)
                         ) {
@@ -2024,6 +2030,30 @@ static PyObject* _sabik_fc_{c_symbol}(PyObject* /*self*/, {args_param}, Py_ssize
                 ));
                 call_args.push(format!("_sl_{i}"));
             }
+            NativeType::ListI64 | NativeType::ListF64 => {
+                let is_f64 = p.ty == NativeType::ListF64;
+                let (slice_ty, elem_ty) = if is_f64 {
+                    ("PysSliceF64", "double")
+                } else {
+                    ("PysSliceI64", "int64_t")
+                };
+                s.push_str(&format!(
+                    "    if (!PyList_CheckExact(args[{i}])) {{ Py_RETURN_NOTIMPLEMENTED; }}\n    Py_ssize_t _ln_{i} = PyList_GET_SIZE(args[{i}]);\n    std::vector<{elem_ty}> _lv_{i}(static_cast<size_t>(_ln_{i}));\n    for (Py_ssize_t _li_{i} = 0; _li_{i} < _ln_{i}; ++_li_{i}) {{\n        PyObject* _it_{i} = PyList_GET_ITEM(args[{i}], _li_{i});\n"
+                ));
+                if is_f64 {
+                    s.push_str(&format!(
+                        "        if (PyBool_Check(_it_{i})) {{ Py_RETURN_NOTIMPLEMENTED; }}\n        double _dv_{i} = PyFloat_AsDouble(_it_{i});\n        if (PyErr_Occurred()) {{ PyErr_Clear(); Py_RETURN_NOTIMPLEMENTED; }}\n        _lv_{i}[static_cast<size_t>(_li_{i})] = _dv_{i};\n    }}\n"
+                    ));
+                } else {
+                    s.push_str(&format!(
+                        "        if (!PyLong_Check(_it_{i})) {{ Py_RETURN_NOTIMPLEMENTED; }}\n        int _lovf_{i} = 0;\n        long long _iv_{i} = PyLong_AsLongLongAndOverflow(_it_{i}, &_lovf_{i});\n        if (_lovf_{i} != 0 || PyErr_Occurred()) {{ PyErr_Clear(); Py_RETURN_NOTIMPLEMENTED; }}\n        _lv_{i}[static_cast<size_t>(_li_{i})] = static_cast<int64_t>(_iv_{i});\n    }}\n"
+                    ));
+                }
+                s.push_str(&format!(
+                    "    {slice_ty} _sl_{i}{{_lv_{i}.empty() ? nullptr : _lv_{i}.data(), _lv_{i}.size()}};\n"
+                ));
+                call_args.push(format!("_sl_{i}"));
+            }
             NativeType::Struct(ref sh) | NativeType::StructVal(ref sh) => {
                 let is_ptr = matches!(p.ty, NativeType::Struct(_));
                 s.push_str(&format!(
@@ -2081,6 +2111,19 @@ static PyObject* _sabik_fc_{c_symbol}(PyObject* /*self*/, {args_param}, Py_ssize
     if (_trap.status == 4) { PyErr_SetString(PyExc_ValueError, "invalid value"); return nullptr; }
 "#,
     );
+    for (i, p) in params.iter().enumerate() {
+        if p.mutates && matches!(p.ty, NativeType::ListI64 | NativeType::ListF64) {
+            let is_f64 = p.ty == NativeType::ListF64;
+            let make_obj = if is_f64 {
+                format!("PyFloat_FromDouble(_lv_{i}[static_cast<size_t>(_wb_{i})])")
+            } else {
+                format!("PyLong_FromLongLong(static_cast<long long>(_lv_{i}[static_cast<size_t>(_wb_{i})]))")
+            };
+            s.push_str(&format!(
+                "    for (Py_ssize_t _wb_{i} = 0; _wb_{i} < _ln_{i}; ++_wb_{i}) {{\n        PyObject* _nv_{i} = {make_obj};\n        if (_nv_{i} == nullptr) return nullptr;\n        if (PyList_SetItem(args[{i}], _wb_{i}, _nv_{i}) < 0) return nullptr;\n    }}\n"
+            ));
+        }
+    }
     match ret_ty {
         NativeType::I64 => {
             s.push_str("    return PyLong_FromLongLong(static_cast<long long>(_res));\n");
