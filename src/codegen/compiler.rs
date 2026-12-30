@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 static BUILD_NONCE: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(unix)]
-fn detect_python_include_dirs() -> Vec<PathBuf> {
+pub fn detect_python_include_dirs() -> Vec<PathBuf> {
     if std::env::var("SABIK_NO_CAPI").as_deref() == Ok("1") {
         return Vec::new();
     }
@@ -59,7 +59,7 @@ fn detect_python_include_dirs() -> Vec<PathBuf> {
 }
 
 #[cfg(not(unix))]
-fn detect_python_include_dirs() -> Vec<PathBuf> {
+pub fn detect_python_include_dirs() -> Vec<PathBuf> {
     Vec::new()
 }
 

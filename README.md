@@ -36,7 +36,13 @@ In practice, Sabik does not try to replace `uv`, `PyTorch`, or `FastAPI`, nor do
 ## What it does
 
 - **Static checking for `.pys` and `.py` (`sabik check`):** Uses `ruff_python_parser` (`Python 3.14` target) to check annotations, variable reassignment, `Final[T]` immutability, definite-return paths, structural `interface` / inline object shapes, `TypedDict(total=False)` with `Required[T]`/`NotRequired[T]`, `Annotated[T, ...]`, `ClassVar[T]`, `InitVar[T]`, `@override`, `@dataclass_transform`, `Literal[...]` values, `Generic` / `TypeVar` / `TypeVarTuple` / `Unpack` / `ParamSpec` / `Concatenate` / PEP 695 `def f[T]` / `def f[**P, R]`, `@overload` (functions, methods, cross-module), `Self`, PEP 695 `type Alias = ...`, `NewType`, `Enum`/`StrEnum`/`IntEnum`, `Protocol` structural conformance, `@dataclass` constructors/inheritance, class methods, `tuple[T, ...]`, strict `Callable[[A, B], R]`, dict/list/tuple/starred unpacking, strict keyword arguments (`E006`), built-in & bundled **31-module stdlib stubs**, `.venv`/`PYTHONPATH` PEP 561 `-stubs`/`py.typed` stub resolution (with `(path, mtime)` cache), flow-sensitive `None`/`isinstance()`/`TypeGuard[T]`/`TypeIs[T]`/`assert`/compound narrowing, `match`/`case` narrowing & exhaustiveness, and `async def`/`await`/`async for`/`async with`/`AsyncGenerator` types. Supports parallel incremental directory checks (`sabik check <dir>`), `sabik watch <path>`, relative/cross-module local `.pys` stubs, human/JSON/SARIF 2.1.0 output (`--format human|json|sarif`), in-place fixes (`--fix`), and in-memory checking (`--stdin --as <path>`).
-- **Selective C++20 compilation for numeric & byte loops (`sabik run`):** Pure functions containing numeric loops (`break`/`continue`, ternary `a if c else b`, single-eval chained comparisons, direct `for x in arr:`), contiguous typed arrays (`i64_array`, `f64_array`, `memoryview`, NumPy buffers), `bytes`/`bytearray` (`uint8_t*` zero-copy `Py_buffer`), scalar `interface` or `list[Interface]` parameters, fixed-arity scalar `tuple[...]` returns, extended `math.*` calls, nested loops, or `par_range` loops (including disjoint `out[i] = ...` and 2D `out[i * cols + j]` writes) are compiled to C++20 shared libraries (`g++` / `clang++` / `zig c++`) and cached per function region under `~/.sabik/cache/`. Scalar, `bytes`/`bytearray`, `i64_array`/`f64_array` buffer, plain `list[int]`/`list[float]`, and scalar `interface` struct functions automatically attempt non-re-entrant CPython C-API `METH_FASTCALL` (`Py_buffer` / `PyList_GET_ITEM` / `PyDict_*` / `PyTuple_New`) bindings when `Python.h` is present (transparently falling back to `ctypes.CDLL` with exact non-re-entrant guards; set `SABIK_NO_CAPI=1` to disable). Dynamic Python code and non-loop functions continue running normally on CPython.
+- **Selective C++20 compilation for numeric, class, top-level & dynamic workloads (`sabik run`):**
+  - **Typed hot loops:** Pure functions containing numeric loops (`break`/`continue`, ternary `a if c else b`, single-eval chained comparisons, direct `for x in arr:`), contiguous typed arrays (`i64_array`, `f64_array`, `memoryview`, NumPy buffers), `bytes`/`bytearray` (`uint8_t*` zero-copy `Py_buffer`), scalar `interface` or `list[Interface]` parameters, fixed-arity scalar `tuple[...]` returns, extended `math.*` calls, nested loops, or `par_range` loops (including disjoint `out[i] = ...` and 2D `out[i * cols + j]` writes) compile to C++20 shared libraries (`g++` / `clang++` / `zig c++`) cached per function region under `~/.sabik/cache/`. Scalar, `bytes`/`bytearray`, `i64_array`/`f64_array` buffer, plain `list[int]`/`list[float]`, and scalar `interface` struct functions automatically use non-re-entrant CPython C-API `METH_FASTCALL` bindings when `Python.h` is present (falling back cleanly to `ctypes.CDLL`; disable with `SABIK_NO_CAPI=1`).
+  - **Native `PyMemberDef` classes (`tp_dictoffset = 0`):** Eligible classes (including `@dataclass` with defaults and hybrid `__slots__ = ()` subclasses for uncompiled methods/dunders) compile to full C `PyTypeObject` structs with zero `__dict__`, direct `PyMemberDef` slots (`Py_T_LONGLONG`/`Py_T_DOUBLE`/`Py_T_BOOL`/`Py_T_OBJECT_EX`), GC `tp_traverse`/`tp_clear` for `PyObject*` fields, `METH_FASTCALL` methods, and direct `NativeClassPtr` field reads/writes inside external functions and loops.
+  - **Top-level loop auto-outlining:** Hot top-level and `if __name__ == "__main__":` `for` loops (`range(N >= 1024)`, runtime `range(var)`, or `par_range`) automatically outline to native C++20 regions with `SourceMap`-accurate traceback line numbers.
+  - **Native `str` & `dict[int|str, int|float]` ops:** `StrView`/`OwnedStr` (`startswith`, `endswith`, `find`, `count`, `in`, slice, concat, non-ASCII fallback) and `std::unordered_map` `dict` (`d[k]`, `d.get`, `in`, `len`, `.items()`, `.values()`, `KeyError` parity).
+  - **Turbo `CompiledCapi` tier:** General dynamic functions over `list`/`dict`/`range` lower to CPython C-API with RAII `PyRef`, interned constants, `PyObject_Vectorcall`/`PyObject_VectorcallMethod`, loop-invariant global hoisting, borrowed exact lookups, and unboxed `int64_t` accumulators with exact BigInt/float/custom-object fallback.
+  - **Dependency AOT (`sabik optimize-deps` / `--opt-deps`):** Pre-compile pure-Python third-party packages into ABI-isolated `~/.sabik/cache/pkg_aot/<py_ver>_v2_<capi|nocapi>/` with SHA-256 invalidation and load them seamlessly via `sys.meta_path` hot-patching.
 - **Python-compatible math semantics in compiled loops:**
   - Uses `-ffp-contract=off` by default so floating-point arithmetic matches CPython IEEE-754 rounding (`0.1 * 10 + -1 == 0.0`).
   - Matches Python negative floor division and modulo (`-7 // 2 == -4`, `-7 % 2 == 1`) and ties-to-even `round(2.5) == 2`.
@@ -64,7 +70,22 @@ Measured on Linux `x86_64` (AVX2) against `CPython 3.14.4` (warm `.pys` cache, c
 | `list_comp` (500K even sq → `list[int]`) | `47.89 ms` | `9.43 ms` (`5.1x`) | `8.65 ms` | **`5.5x`** |
 | `50k x dot_f64[64]` (small-call FFI) | `276.69 ms` | `212.76 ms` (`1.3x`) | `11.21 ms` | **`24.7x`** |
 
-Note: These benchmarks measure pure CPU-bound loops where C++20 codegen applies. Hosts with `Python.h` (or `SABIK_PYTHON_INCLUDE`) automatically load the CPython C-API `METH_FASTCALL` module (`PyInit_*`, `24.7x` on small calls vs `1.3x` for `ctypes`); hosts without `Python.h` fall back cleanly to `ctypes.CDLL` using fast `array.frombytes(...).tolist()` boxing (`list_comp` improved from `45.98 ms` → `9.43 ms`). I/O-bound, database, or dynamic Python workloads run at normal CPython speed.
+Additional measured tracks (`CPython 3.14.4` vs `sabik run` with `SABIK_PYTHON_INCLUDE`):
+
+| Track / Workload | CPython 3.14.4 | Sabik (`METH_FASTCALL` / C-API) | Speedup |
+|---|---:|---:|---:|
+| `Particle.step(2M)` (`PyMemberDef` class, zero `__dict__`) | `61.92 ms` | `1.44 ms` | **`43.0x`** |
+| Top-level `for _ in range(1M): acc += p.x` (`NativeClassPtr`) | `53.44 ms` | `0.71 ms` | **`75.3x`** |
+| Standalone `sum_x(p, 1M)` (`NativeClassPtr`) | `21.10 ms` | `0.72 ms` | **`29.3x`** |
+| Top-level loop 10M (no `def`, auto-outlined) | `952.27 ms` | `10.97 ms` | **`86.8x`** |
+| Native `dict[int, int]` count loop | `36.07 ms` | `3.34 ms` | **`10.8x`** |
+| Native `str.count` scan | `5.39 ms` | `3.52 ms` | **`1.53x`** |
+| Turbo `CompiledCapi` dynamic `dict`/`list` | `8.19 ms` | `2.07 ms` | **`4.0x`** |
+| Turbo `CompiledCapi` dynamic `range` | `17.23 ms` | `1.30 ms` | **`13.3x`** |
+
+`sabik optimize-deps packaging` + `sabik run --opt-deps` accelerates real third-party pure-Python packages (`3` functions compiled, `0` breakage).
+
+Note: These benchmarks measure CPU-bound loops, native `PyMemberDef` classes, native `dict`/`str`, and Turbo `CompiledCapi` kernels where C++20 codegen applies. Hosts with `Python.h` (or `SABIK_PYTHON_INCLUDE`) automatically load the CPython C-API `METH_FASTCALL` module (`PyInit_*`, `24.7x` on small calls vs `1.3x` for `ctypes`); hosts without `Python.h` fall back cleanly to `ctypes.CDLL` using fast `array.frombytes(...).tolist()` boxing (`list_comp` improved from `45.98 ms` → `9.43 ms`). I/O-bound or reflection-heavy Python workloads run at normal CPython speed.
 
 ---
 
@@ -128,6 +149,10 @@ Common commands:
 # Run inside the Linux child-process sandbox
 ./target/release/sabik run --sandbox examples/valid.pys
 
+# AOT-compile pure-Python 3rd-party dependencies and run with --opt-deps
+./target/release/sabik optimize-deps packaging --json
+./target/release/sabik run --opt-deps app.py
+
 # Inspect execution tiers, effects, and generated code
 ./target/release/sabik explain examples/hot_loop.pys
 ./target/release/sabik inspect examples/hot_loop.pys --target cpp
@@ -152,7 +177,7 @@ Common commands:
 
 - **Sandbox platform support:** Unprivileged syscall filtering (`Seccomp-BPF` + `Landlock`) is Linux-only (`x86_64` and `aarch64`). macOS applies tightened Seatbelt (`sandbox-exec`, blocks `$HOME` & non-Python exec) + `setrlimit` + RSS/timeout watchdog; Windows applies kernel AppContainer (with fallback if Python lacks ACLs) + Full Job Object (`PROCESS_MEMORY`/`JOB_MEMORY`/`ACTIVE_PROCESS=4`/`UI_RESTRICTIONS`/`KILL_ON_JOB_CLOSE`) + timeout watchdog.
 - **Package management:** `sabik add` delegates to `uv` or `python3 -m pip` inside `.venv` rather than implementing a separate dependency resolver.
-- **Dynamic Python constructs:** Functions using `eval()`, runtime reflection, or arbitrary untyped objects fall back to CPython (`1x` speed) while keeping full compatibility.
+- **Dynamic Python constructs:** Reflection-heavy code (`eval()`, dynamic `__dict__` mutation, `setattr`/`getattr`), `async` generators, and custom dunder overrides (`__radd__`, `__float__`, `__getattr__`, etc.) stay on CPython (`1x` speed) while keeping full compatibility. Classes without `Python.h` headers fall back cleanly to Python objects.
 
 ---
 

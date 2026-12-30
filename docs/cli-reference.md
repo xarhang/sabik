@@ -20,10 +20,11 @@ sabik check --stdin --as <virtual_path.pys> [--json] [--format human|json|sarif]
 Compile and execute a `.pys` or `.py` file.
 
 ```bash
-sabik run <file> [--strict] [--embedded] [--sandbox [SANDBOX FLAGS]] [-- <script args>]
+sabik run <file> [--strict] [--embedded] [--opt-deps] [--sandbox [SANDBOX FLAGS]] [-- <script args>]
 ```
 
 - `--embedded` — run in-process via embedded CPython (`PyO3`), enabling the `sys.meta_path` multi-file `.pys` import hook and `pys_native` Rust stdlib shims.
+- `--opt-deps` — attach AOT-compiled third-party package regions from `~/.sabik/cache/pkg_aot/<py_ver>_v2_<capi|nocapi>/` via a `sys.meta_path` hot-patching hook.
 - `--sandbox` — execute in an isolated child process:
   - **Linux (`x86_64` / `aarch64`):** Landlock LSM + Seccomp-BPF (12 denied syscalls incl. `memfd_create`/`execveat`/`unshare`/`mount`/`bpf`, plus `socket`/`socketpair` when `--allow-net` is omitted) + `setrlimit` + `env_clear` + closure-isolated audit hook.
   - **macOS:** Tightened Seatbelt (`sandbox-exec`, blocks `$HOME`, non-Python `process-exec`, network) + `setrlimit` + parent wall-clock (`124`) & RSS (`137`) watchdog + `env_clear` + closure-isolated audit hook.
@@ -94,6 +95,17 @@ sabik schema <file> --target mcp|openai|gemini
 sabik mcp                         # 6 tools, 16 MiB line limit, CWE-22 path guard
 sabik docs [--llm | --llm-full]
 ```
+
+---
+
+## `sabik optimize-deps`
+AOT-compile pure-Python third-party packages into ABI- and header-isolated cache directories (`~/.sabik/cache/pkg_aot/<py_ver>_v2_<capi|nocapi>/`) with SHA-256 source invalidation, ready for `sabik run --opt-deps`.
+
+```bash
+sabik optimize-deps <pkg1> [pkg2...] [--json]
+```
+
+Uses `target_cpu` from `sabik.toml` (`native` or `portable`).
 
 ---
 

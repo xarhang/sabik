@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Documentation — Sabik (sabik)</title>
-  <meta name="description" content="Complete reference for Sabik (sabik): .pys syntax, modern typing, 31 stdlib stubs, C++20 compiler (bytes/list/tuple/struct), 18 CLI commands, sabik.toml, E001-E012 cookbook, MCP 6 tools, Pro LSP, fuzzing, mutation audit, and cross-OS sandbox security model.">
+  <meta name="description" content="Complete reference for Sabik (sabik): .pys syntax, modern typing, 31 stdlib stubs, C++20 compiler (PyMemberDef classes, top-level loops, dict/str, CompiledCapi, --opt-deps), 19 CLI commands, sabik.toml, E001-E012 cookbook, MCP 6 tools, Pro LSP, fuzzing, mutation audit, and cross-OS sandbox security model.">
   <link rel="canonical" href="https://xarhang.github.io/sabik/docs/">
   <link rel="alternate" type="text/plain" href="https://xarhang.github.io/sabik/llms.txt" title="Sabik AI Quick Reference (llms.txt)">
   <link rel="alternate" type="text/plain" href="https://xarhang.github.io/sabik/llms-full.txt" title="Sabik Complete AI Reference (llms-full.txt)">
@@ -315,6 +315,11 @@ def read_cfg(path: str) -> str:
               <tr><td><code>list[int]</code> / <code>list[float]</code></td><td><code>PysSliceI64</code>/<code>F64</code> (in) / <code>PysOwnedI64</code>/<code>F64</code> (ret)</td><td><code>PyList_CheckExact</code> + <code>PyList_New</code> (<code>append</code> &amp; <code>range</code> list comp)</td><td>Subclasses/BigInt/concurrent resize rejected safely; RAII/<code>pys_free_*</code> cleanup</td></tr>
               <tr><td>Scalar <code>interface</code> / <code>list[Interface]</code></td><td><code>PysStruct_*</code> / <code>PysSliceStruct_*</code></td><td><code>PyDict_CheckExact</code> + exact field checks + <code>PyDict_New</code></td><td><code>ctypes</code> uses positional <code>_f{idx}</code> fields</td></tr>
               <tr><td><code>tuple[T1, ..., Tn]</code> return (<code>1..=8</code> scalars)</td><td><code>PysTuple_&lt;tag&gt;</code></td><td><code>PyTuple_New</code> + <code>PyTuple_SET_ITEM</code></td><td><code>ctypes</code> unpacks <code>(_res._f0, ...)</code></td></tr>
+              <tr><td><code>class</code> / <code>@dataclass</code></td><td><code>PyTypeObject</code> + <code>PyMemberDef</code> (<code>tp_dictoffset=0</code>)</td><td>Direct C struct slots + GC + <code>NativeClassPtr</code></td><td>Hybrid <code>__slots__=()</code> subclass for uncompiled methods/dunders</td></tr>
+              <tr><td>Top-level / <code>__main__</code> <code>for</code> loop</td><td>Auto-outlined C++20 region</td><td>Scalars, buffers, lists, <code>NativeClassPtr</code></td><td><code>SourceMap</code> traceback parity; target read after loop stays in Python</td></tr>
+              <tr><td><code>str</code> / <code>dict[int|str, int|float]</code></td><td><code>StrView</code>/<code>OwnedStr</code> &amp; <code>std::unordered_map</code></td><td><code>METH_FASTCALL</code> ops &amp; exact <code>KeyError</code></td><td>Non-ASCII strings &amp; unsupported dict ops fall back cleanly</td></tr>
+              <tr><td>Dynamic <code>list</code>/<code>dict</code>/<code>range</code> fn</td><td>Turbo <code>CompiledCapi</code> (RAII <code>PyRef</code>)</td><td><code>PyObject_Vectorcall</code>, hoisted globals, unboxed <code>int64_t</code></td><td>Exact BigInt/float/custom-object fallback</td></tr>
+              <tr><td>Pure-Python 3rd-party pkg</td><td><code>sabik optimize-deps &lt;pkg...&gt;</code></td><td><code>sys.meta_path</code> hot-patch via <code>--opt-deps</code></td><td>ABI-isolated <code>~/.sabik/cache/pkg_aot/&lt;py&gt;_v2_&lt;capi|nocapi&gt;/</code></td></tr>
             </tbody>
           </table>
         </div>
@@ -352,13 +357,14 @@ def stats(xs: list[float]) -> tuple[float, float, bool]:
 
       <section id="cli" class="docs-section">
         <h2>5. CLI, <code>sabik.toml</code> &amp; Environment Reference</h2>
-        <h3 id="cli-commands">All 18 CLI Commands</h3>
+        <h3 id="cli-commands">All 19 CLI Commands</h3>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Command</th><th>Purpose</th><th>Key Flags</th></tr></thead>
             <tbody>
               <tr><td><code>sabik check &lt;file|dir&gt;</code></td><td>Parallel cached static type &amp; effect check</td><td><code>--json</code>, <code>--format human|json|sarif</code>, <code>--fix</code>, <code>--stdin --as &lt;path&gt;</code>, <code>--strict</code></td></tr>
-              <tr><td><code>sabik run &lt;file&gt;</code></td><td>Hybrid C++20 + CPython run (multi-file <code>.pys</code>)</td><td><code>--strict</code>, <code>--embedded</code>, <code>--sandbox</code>, <code>--allow-*</code>, <code>--max-time-ms</code>, <code>--max-mem-mb</code></td></tr>
+              <tr><td><code>sabik run &lt;file&gt;</code></td><td>Hybrid C++20/C-API + CPython run (multi-file <code>.pys</code>)</td><td><code>--strict</code>, <code>--embedded</code>, <code>--opt-deps</code>, <code>--sandbox</code>, <code>--allow-*</code>, <code>--max-time-ms</code>, <code>--max-mem-mb</code></td></tr>
+              <tr><td><code>sabik optimize-deps &lt;pkgs...&gt;</code></td><td>AOT-compile pure-Python 3rd-party packages for <code>--opt-deps</code></td><td><code>--json</code></td></tr>
               <tr><td><code>sabik test [target]</code></td><td>Run <code>test_*.pys</code>/<code>.py</code> &amp; verified differential fuzzer</td><td><code>--json</code>, <code>--fuzz</code>, <code>--poc-dir &lt;dir&gt;</code></td></tr>
               <tr><td><code>sabik watch [target]</code></td><td>Incremental mtime-polling watcher reusing <code>IncrementalCache</code></td><td><code>--strict</code>, <code>--interval-ms &lt;ms&gt;</code>, <code>--once</code></td></tr>
               <tr><td><code>sabik audit &lt;file|dir&gt;</code></td><td>Report transitive static capabilities per function</td><td><code>--json</code></td></tr>
@@ -410,6 +416,7 @@ extra_paths = []</code></pre>
             <tbody>
               <tr><td><code>SABIK_NO_CXX</code> / <code>PYS_NO_CXX</code></td><td><code>1</code></td><td>Disable C++20 compilation and force Tier-3 pure CPython fallback</td></tr>
               <tr><td><code>SABIK_NO_CAPI</code></td><td><code>1</code></td><td>Disable optional CPython C-API <code>METH_FASTCALL</code> shims and use <code>ctypes.CDLL</code></td></tr>
+              <tr><td><code>SABIK_PYTHON_INCLUDE</code></td><td>path list</td><td>Override <code>Python.h</code> include dirs (<code>:</code> POSIX / <code>;</code> Windows)</td></tr>
               <tr><td><code>SABIK_CXX</code> / <code>PYS_CXX</code></td><td>compiler path</td><td>Override auto-detected C++20 compiler (<code>g++</code> / <code>clang++</code> / <code>zig c++</code>)</td></tr>
               <tr><td><code>SABIK_CACHE_DIR</code> / <code>PYS_CACHE_DIR</code></td><td>directory path</td><td>Override default <code>~/.sabik/cache</code> directory for <code>sig_index.json</code> and <code>.so</code> artifacts</td></tr>
               <tr><td><code>PYO3_PYTHON</code></td><td>python path</td><td>Select Python interpreter for <code>Python.h</code> detection and <code>--features embedded</code> builds</td></tr>

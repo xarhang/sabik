@@ -86,16 +86,23 @@ Qualifying pure functions with numeric or byte loops compile to cached C++20 sha
 - **Inputs:** `int`, `float`, `bool`, ASCII `str`, `bytes`/`bytearray` (`PysSliceU8` zero-copy `uint8_t*` `Py_buffer`, read-only mutation `TypeError`, `0..255` `ValueError` trap), `i64_array`/`f64_array`/`memoryview` (`itemsize=8`, C-contiguous), plain `list[int]`/`list[float]` (with write-back & post-call size check), scalar `interface`, `list[Interface]`.
 - **Returns:** `int`, `float`, `bool`, `None`, `bytes` (`PysOwnedU8`, `bytearray(n)`/`bytes(buf)`), `list[int]`/`list[float]` (`PysOwnedI64`/`F64`, `out: list[int] = []` + `append`, single-generator `range` list comp), scalar `interface`, fixed-arity scalar `tuple[...]` (`1..=8` elements of `int`/`float`/`bool`).
 - **Control flow & math:** `break`/`continue`, ternary, chained cmp, direct `for x in arr:`, extended `math.*`, 2-arg `min`/`max`, nested loops, `par_range` (`+=`, `@fast_math` float `+=`, `min`/`max`, 1D `out[i]`, 2D `out[i * cols + j]`).
-- **Parity & Non-Re-Entrant ABI:** `-ffp-contract=off`, `-7 // 2 == -4`, `-7 % 2 == 1`, `round(2.5) == 2`, `__builtin_*_overflow` + `abs(INT64_MIN)` + `INT64_MIN // -1` BigInt trap, `bytearray(-n)` / `>1 GiB` / byte outside `0..255` traps, exact non-re-entrant `Py*CheckExact` in `METH_FASTCALL` (`SABIK_NO_CAPI=1` disables), RAII `_SabikOwnedGuard_*` + hoisted `ctypes` `try ... finally: pys_free_*`, hash-mangled non-ASCII C++20 identifiers (`pys_u_<hash>`), and octal `cpp_string_literal` escaping.
+- **Parity & Non-Re-Entrant ABI:** `-ffp-contract=off`, `-7 // 2 == -4`, `-7 % 2 == 1`, `round(2.5) == 2`, `__builtin_*_overflow` + `abs(INT64_MIN)` + `INT64_MIN // -1` BigInt trap, `bytearray(-n)` / `>1 GiB` / byte outside `0..255` traps, exact non-re-entrant `Py*CheckExact` in `METH_FASTCALL` (`SABIK_NO_CAPI=1` disables), RAII `_SabikOwnedGuard_*` + hoisted `ctypes` `try ... finally: pys_free_*`, hash-mangled non-ASCII C++20 identifiers (`pys_u_<hash>`), and octal `cpp_string_literal` escaping (cache key `v16`). Parallel cold compilation is bounded to `available_parallelism().clamp(1, 8)` workers under `~/.sabik/cache/`.
+- **5 Native Codegen & AOT Tracks (require `Python.h` / `SABIK_PYTHON_INCLUDE`):**
+  1. **`PyMemberDef` Native Classes (`tp_dictoffset = 0`):** Full C `PyTypeObject` structs (`Py_T_LONGLONG`/`Py_T_DOUBLE`/`Py_T_BOOL`/`Py_T_OBJECT_EX`, Python `<3.12` `<structmember.h>` shim), GC `tp_traverse`/`tp_clear` for `PyObject*` fields, `@dataclass` defaults, `METH_FASTCALL` methods, and direct `NativeClassPtr` field reads/writes in external functions/loops (guarded by exact `Py_TYPE` + `tp_basicsize`/`tp_dictoffset==0`/`tp_members`). Uncompiled methods & all dunders stay on a hybrid `__slots__ = ()` Python subclass.
+  2. **Top-Level Loop Auto-Outlining:** Top-level and `if __name__ == "__main__":` `for` loops (`range(N>=1024)`, runtime `range(var)`, `par_range`) outline to C++20 (scalars, buffers, lists, `NativeClassPtr`) with `SourceMap`-accurate traceback lines.
+  3. **Native `str` & `dict[int|str, int|float]`:** `StrView`/`OwnedStr` (`startswith`/`endswith`/`find`/`count`/`in`/slice/concat, non-ASCII fallback) and `std::unordered_map` `dict` (`d[k]`, `d.get`, `in`, `len`, `.items()`, `.values()`, exact `KeyError`).
+  4. **Turbo `CompiledCapi` Tier:** General dynamic functions over `list`/`dict`/`range` lower to `ExecTier::CompiledCapi` with RAII `PyRef`, interned constants, `PyCFunction_NewEx` globals binding, `PyObject_Vectorcall`/`PyObject_VectorcallMethod`, loop-invariant global hoisting, borrowed exact lookups, lazy `range(n)`, and unboxed `int64_t` accumulators with BigInt/float/custom-object fallback.
+  5. **Third-Party Dependency AOT:** `sabik optimize-deps <pkg...> [--json]` pre-compiles pure-Python packages into `~/.sabik/cache/pkg_aot/<py_ver>_v2_<capi|nocapi>/` with SHA-256 invalidation, loaded via `sabik run --opt-deps` (`sys.meta_path` hot-patching hook).
 
 ---
 
-## 5. Complete CLI Reference (18 Commands)
+## 5. Complete CLI Reference (19 Commands)
 
 | Command | Purpose | Key Flags |
 | :--- | :--- | :--- |
 | `sabik check <file\|dir>` | Parallel cached static type & effect check | `--json`, `--format human\|json\|sarif`, `--fix`, `--stdin --as <path>`, `--strict` |
-| `sabik run <file>` | Hybrid C++20 + Python run (auto-stages local `.pys`) | `--strict`, `--embedded`, `--sandbox`, `--allow-*`, `--max-time-ms`, `--max-mem-mb` |
+| `sabik run <file>` | Hybrid C++20/C-API + Python run (auto-stages local `.pys`) | `--strict`, `--embedded`, `--opt-deps`, `--sandbox`, `--allow-*`, `--max-time-ms`, `--max-mem-mb` |
+| `sabik optimize-deps <pkgs...>` | AOT-compile pure-Python 3rd-party packages | `--json` |
 | `sabik test [target]` | Run `test_*.pys`/`.py` & verified differential fuzzer | `--json`, `--fuzz`, `--poc-dir <dir>` |
 | `sabik watch [target]` | Incremental mtime-polling watcher | `--strict`, `--interval-ms <ms>`, `--once` |
 | `sabik audit <file\|dir>` | Audit transitive static capabilities | `--json` |

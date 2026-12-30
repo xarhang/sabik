@@ -47,7 +47,8 @@ fn track1_native_pytypeobject_classes_and_gc() {
     let script = dir.join("classes.py");
     let has_capi = has_python_headers();
     let src = format!(
-        r#"from dataclasses import dataclass
+        r#"from __future__ import annotations
+from dataclasses import dataclass
 import gc
 
 class Vec2:
@@ -176,6 +177,7 @@ print("TRACK1_OK", int(v3.x), int(v3.y), int(round(end_x)), h.val)
         cls_names.contains(&"Hybrid".to_string()),
         "Expected NativeClass region for Hybrid, got {cls_names:?}"
     );
+    assert_regions_werror_clean("track1", &regions);
 
     let out = execute_file(&script, &[], false).unwrap();
     assert_eq!(
@@ -318,6 +320,15 @@ print("TRACK3_OK", t_ascii, t_uni, sc, sd, sv, sm, ke_direct)
     assert_eq!(sb.exit_code, 0, "sabik failed: {}", sb.stderr);
     assert_eq!(sb.stdout.trim(), py_out.trim());
 
+    let comp = compile_source(&script, src, false);
+    let regions = generate_cpp_regions(
+        comp.hir.as_ref().unwrap(),
+        comp.analysis.as_ref().unwrap(),
+        src,
+        &comp.lowered_parse_source,
+    );
+    assert_regions_werror_clean("track3", &regions);
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -401,6 +412,14 @@ print("TRACK4_OK", res1, res2, res3, res_big, res_flt, res_obj, err_key, err_div
     let sb = execute_file(&script, &[], false).unwrap();
     assert_eq!(sb.exit_code, 0, "sabik failed: {}", sb.stderr);
     assert_eq!(sb.stdout.trim(), py_out.trim());
+
+    let regions = generate_cpp_regions(
+        comp.hir.as_ref().unwrap(),
+        analysis,
+        src,
+        &comp.lowered_parse_source,
+    );
+    assert_regions_werror_clean("track4", &regions);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -647,6 +666,7 @@ print("EXT_ABI_OK", round(s_fn, 3), round(p.x, 3), round(acc, 3), round(s_fake, 
         has_cls_tl,
         "Expected top-level loop over p.x to outline with NativeClassPtr(\"Particle\")"
     );
+    assert_regions_werror_clean("track1_ext", &regions);
     if has_python_headers() {
         let compiled_pairs =
             sabik::codegen::compiler::compile_regions_parallel(&regions, TargetCpu::Portable);
@@ -671,6 +691,42 @@ print("EXT_ABI_OK", round(s_fn, 3), round(p.x, 3), round(acc, 3), round(s_fake, 
         sb.stdout, sb.stderr
     );
     assert_eq!(sb.stdout.trim(), py_out.trim());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn assert_regions_werror_clean(tag: &str, regions: &[sabik::codegen::cpp_gen::GeneratedCppRegion]) {
+    let py_incs = sabik::codegen::compiler::detect_python_include_dirs();
+    if py_incs.is_empty() {
+        return;
+    }
+    let Some(cxx) = sabik::codegen::compiler::detect_cxx() else {
+        return;
+    };
+    let dir = temp_dir(&format!("werror_{tag}"));
+    for (idx, r) in regions.iter().enumerate() {
+        let cpp_path = dir.join(format!("r_{idx}.cpp"));
+        std::fs::write(&cpp_path, &r.cpp_source).unwrap();
+        let mut cmd = Command::new(&cxx.program);
+        cmd.args(&cxx.extra_args).args([
+            "-std=c++20",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-fsyntax-only",
+            "-fPIC",
+            "-DSABIK_HAS_PYTHON_H",
+        ]);
+        for inc in &py_incs {
+            cmd.arg(format!("-I{}", inc.display()));
+        }
+        let st = cmd.arg(&cpp_path).output().unwrap();
+        assert!(
+            st.status.success(),
+            "{tag} region {idx} ({}) failed -Wall -Wextra -Werror:\n{}",
+            r.spec.py_name,
+            String::from_utf8_lossy(&st.stderr)
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

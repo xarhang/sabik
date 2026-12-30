@@ -355,8 +355,8 @@ extern "C" int64_t pys_native_sum_sq(int64_t n, PysTrapInfo* _pys_trap) {
             <div class="card-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
             </div>
-            <h3>Python-Exact C++20 Math</h3>
-            <p>Compiles numeric loops, <code>i64_array</code>/<code>f64_array</code>, <code>interface</code> slices, and <code>par_range</code> with <code>-ffp-contract=off</code>, negative floor division (<code>-7 // 2 == -4</code>), banker's <code>round</code>, and overflow fallback to Python <code>int</code>.</p>
+            <h3>Python-Exact C++20, Native Classes &amp; C-API</h3>
+            <p>Compiles numeric loops, <code>PyMemberDef</code> classes (<code>tp_dictoffset = 0</code>), top-level loops, native <code>dict</code>/<code>str</code>, and Turbo <code>CompiledCapi</code> functions with <code>-ffp-contract=off</code>, negative floor division (<code>-7 // 2 == -4</code>), banker's <code>round</code>, and overflow fallback to Python <code>int</code>.</p>
           </article>
 
           <article class="card">
@@ -536,6 +536,48 @@ extern "C" int64_t pys_native_sum_sq(int64_t n, PysTrapInfo* _pys_trap) {
                 <td class="num">11.21 ms</td>
                 <td class="num speed-cell">24.7x</td>
               </tr>
+              <tr>
+                <td><code>Particle.step(2M)</code> (<code>PyMemberDef</code> class)</td>
+                <td class="num">61.92 ms</td>
+                <td class="num">&mdash;</td>
+                <td class="num">1.44 ms</td>
+                <td class="num speed-cell">43.0x</td>
+              </tr>
+              <tr>
+                <td>Top-level <code>p.x</code> loop 1M (<code>NativeClassPtr</code>)</td>
+                <td class="num">53.44 ms</td>
+                <td class="num">&mdash;</td>
+                <td class="num">0.71 ms</td>
+                <td class="num speed-cell">75.3x</td>
+              </tr>
+              <tr>
+                <td>Top-level loop 10M (no <code>def</code>, outlined)</td>
+                <td class="num">952.27 ms</td>
+                <td class="num">&mdash;</td>
+                <td class="num">10.97 ms</td>
+                <td class="num speed-cell">86.8x</td>
+              </tr>
+              <tr>
+                <td>Native <code>dict[int, int]</code> count loop</td>
+                <td class="num">36.07 ms</td>
+                <td class="num">&mdash;</td>
+                <td class="num">3.34 ms</td>
+                <td class="num speed-cell">10.8x</td>
+              </tr>
+              <tr>
+                <td>Turbo <code>CompiledCapi</code> dynamic <code>dict</code>/<code>list</code></td>
+                <td class="num">8.19 ms</td>
+                <td class="num">&mdash;</td>
+                <td class="num">2.07 ms</td>
+                <td class="num speed-cell">4.0x</td>
+              </tr>
+              <tr>
+                <td>Turbo <code>CompiledCapi</code> dynamic <code>range</code></td>
+                <td class="num">17.23 ms</td>
+                <td class="num">&mdash;</td>
+                <td class="num">1.30 ms</td>
+                <td class="num speed-cell">13.3x</td>
+              </tr>
             </tbody>
           </table>
         </div>
@@ -560,7 +602,7 @@ extern "C" int64_t pys_native_sum_sq(int64_t n, PysTrapInfo* _pys_trap) {
         <div class="scope-grid reveal">
           <article class="scope-card">
             <h3>Type checker vs. Pyright / Mypy</h3>
-            <p>Sabik checks single-file and multi-file projects with <code>interface</code>, <code>TypedDict(total=False)</code>/<code>Required</code>/<code>NotRequired</code>, <code>Literal</code>, <code>TypeVar</code>/<code>Generic</code>/<code>ParamSpec</code>/PEP 695, <code>@overload</code>, <code>Self</code>, <code>TypeGuard</code>/<code>TypeIs</code>, <code>Protocol</code>, <code>@dataclass</code>, narrowing, <code>async</code>/<code>await</code>, 15 bundled stdlib stubs, and PEP 561 <code>.venv</code> <code>-stubs</code>/<code>py.typed</code> resolution. Full external <code>typeshed</code> parity for massive legacy repositories remains out of scope.</p>
+            <p>Sabik checks single-file and multi-file projects with <code>interface</code>, <code>TypedDict(total=False)</code>/<code>Required</code>/<code>NotRequired</code>, <code>Literal</code>, <code>TypeVar</code>/<code>Generic</code>/<code>ParamSpec</code>/PEP 695, <code>@overload</code>, <code>Self</code>, <code>TypeGuard</code>/<code>TypeIs</code>, <code>Protocol</code>, <code>@dataclass</code>, narrowing, <code>async</code>/<code>await</code>, 31 bundled stdlib stubs, and PEP 561 <code>.venv</code> <code>-stubs</code>/<code>py.typed</code> resolution. Full external <code>typeshed</code> parity for massive legacy repositories remains out of scope.</p>
           </article>
           <article class="scope-card">
             <h3>Cross-OS sandbox layers</h3>

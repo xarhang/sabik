@@ -25,16 +25,27 @@ fn python_bin() -> &'static str {
     })
 }
 
-fn python_include() -> Option<PathBuf> {
-    let out = Command::new(python_bin())
+fn python_include_dirs() -> Vec<PathBuf> {
+    let dirs = sabik::codegen::compiler::detect_python_include_dirs();
+    if !dirs.is_empty() {
+        return dirs;
+    }
+    let Some(out) = Command::new(python_bin())
         .args([
             "-c",
             "import sysconfig; print(sysconfig.get_path('include') or '')",
         ])
         .output()
-        .ok()?;
+        .ok()
+    else {
+        return Vec::new();
+    };
     let p = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-    p.join("Python.h").is_file().then_some(p)
+    if p.join("Python.h").is_file() {
+        vec![p]
+    } else {
+        Vec::new()
+    }
 }
 
 #[test]
@@ -96,18 +107,19 @@ if __name__ == "__main__":
     assert!(cpp.contains("PyBool_Check"), "{cpp}");
     assert!(cpp.contains("PyDict_CheckExact"), "{cpp}");
 
-    if let (Some(inc), Some(cxx)) = (python_include(), sabik::codegen::compiler::detect_cxx()) {
-        for (idx, chunk) in cpp.split("// === Region:").enumerate() {
-            let trimmed = chunk.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let body = format!("// === Region: {trimmed}\n");
-            let cpp_path = dir.join(format!("r_{idx}.cpp"));
-            std::fs::write(&cpp_path, &body).unwrap();
-            let st = Command::new(&cxx.program)
-                .args(&cxx.extra_args)
-                .args([
+    let py_incs = python_include_dirs();
+    if !py_incs.is_empty() {
+        if let Some(cxx) = sabik::codegen::compiler::detect_cxx() {
+            for (idx, chunk) in cpp.split("// === Region:").enumerate() {
+                let trimmed = chunk.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let body = format!("// === Region: {trimmed}\n");
+                let cpp_path = dir.join(format!("r_{idx}.cpp"));
+                std::fs::write(&cpp_path, &body).unwrap();
+                let mut cmd = Command::new(&cxx.program);
+                cmd.args(&cxx.extra_args).args([
                     "-std=c++20",
                     "-Wall",
                     "-Wextra",
@@ -115,16 +127,17 @@ if __name__ == "__main__":
                     "-fsyntax-only",
                     "-fPIC",
                     "-DSABIK_HAS_PYTHON_H",
-                ])
-                .arg(format!("-I{}", inc.display()))
-                .arg(&cpp_path)
-                .output()
-                .unwrap();
-            assert!(
-                st.status.success(),
-                "region {idx} failed -Wall -Wextra -Werror:\n{}",
-                String::from_utf8_lossy(&st.stderr)
-            );
+                ]);
+                for inc in &py_incs {
+                    cmd.arg(format!("-I{}", inc.display()));
+                }
+                let st = cmd.arg(&cpp_path).output().unwrap();
+                assert!(
+                    st.status.success(),
+                    "region {idx} failed -Wall -Wextra -Werror:\n{}",
+                    String::from_utf8_lossy(&st.stderr)
+                );
+            }
         }
     }
 

@@ -210,6 +210,10 @@ fn dataclass_has_unsupported_args(cls: &ast::StmtClassDef) -> bool {
     false
 }
 
+fn is_dunder_name(name: &str) -> bool {
+    name.starts_with("__") && name.ends_with("__") && name.len() >= 4
+}
+
 fn is_native_class_eligible(hc: &HirClass, cls: &ast::StmtClassDef) -> bool {
     if hc.fields.is_empty() {
         return false;
@@ -221,6 +225,20 @@ fn is_native_class_eligible(hc: &HirClass, cls: &ast::StmtClassDef) -> bool {
         return false;
     }
     if cls_uses_dynamic_dict(&cls.body) {
+        return false;
+    }
+    // Reject classes defining lifecycle/attribute-dispatch dunders that change object creation or access semantics
+    if hc.methods.iter().any(|m| {
+        matches!(
+            m.name.as_str(),
+            "__new__"
+                | "__del__"
+                | "__getattr__"
+                | "__getattribute__"
+                | "__setattr__"
+                | "__delattr__"
+        )
+    }) {
         return false;
     }
     // Reject if any field name collides with a method name
@@ -238,12 +256,16 @@ fn is_native_class_eligible(hc: &HirClass, cls: &ast::StmtClassDef) -> bool {
             return false;
         }
     }
-    // At least one scalar field or at least one method
+    // At least one scalar field or at least one compilable non-dunder method
     let has_scalar = hc
         .fields
         .iter()
         .any(|f| FieldRepr::from_pys(&f.ty).is_scalar());
-    has_scalar || !hc.methods.is_empty()
+    let has_compilable_method = hc
+        .methods
+        .iter()
+        .any(|m| !is_dunder_name(&m.name) && !m.is_classmethod && !m.is_property);
+    has_scalar || has_compilable_method
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -266,6 +288,10 @@ impl ClsValTy {
             PysType::Object(sh) if sh.name == class_name => Some(Self::SelfObj),
             _ => None,
         }
+    }
+
+    fn is_scalar(&self) -> bool {
+        matches!(self, Self::I64 | Self::F64 | Self::Bool)
     }
 
     fn c_type(&self, struct_name: &str) -> String {
@@ -338,10 +364,19 @@ impl<'a> MethodEmitter<'a> {
                             return;
                         }
                     }
-                    let Some((code, _)) = self.emit_expr(v) else {
+                    let Some((code, val_ty)) = self.emit_expr(v) else {
                         self.ok = false;
                         return;
                     };
+                    if self.ret_ty == ClsValTy::SelfObj {
+                        if val_ty != ClsValTy::SelfObj {
+                            self.ok = false;
+                            return;
+                        }
+                    } else if !val_ty.is_scalar() {
+                        self.ok = false;
+                        return;
+                    }
                     let cast = if self.ret_ty == ClsValTy::SelfObj {
                         code
                     } else {
@@ -374,7 +409,7 @@ impl<'a> MethodEmitter<'a> {
                             return;
                         };
                         let ct = f.repr.c_type();
-                        if !f.repr.is_scalar() {
+                        if !f.repr.is_scalar() || !val_ty.is_scalar() {
                             self.ok = false;
                             return;
                         }
@@ -419,7 +454,7 @@ impl<'a> MethodEmitter<'a> {
                             self.ok = false;
                             return;
                         };
-                        if !f.repr.is_scalar() {
+                        if !f.repr.is_scalar() || !val_ty.is_scalar() {
                             self.ok = false;
                             return;
                         }
@@ -498,10 +533,14 @@ impl<'a> MethodEmitter<'a> {
                 }
             }
             Stmt::If(if_s) => {
-                let Some((cond, _)) = self.emit_expr(&if_s.test) else {
+                let Some((cond, ct)) = self.emit_expr(&if_s.test) else {
                     self.ok = false;
                     return;
                 };
+                if !ct.is_scalar() {
+                    self.ok = false;
+                    return;
+                }
                 out.push_str(&format!("{pad}if ({cond}) {{\n"));
                 for s in &if_s.body {
                     self.emit_stmt(s, indent + 1, out);
@@ -509,10 +548,14 @@ impl<'a> MethodEmitter<'a> {
                 out.push_str(&format!("{pad}}}"));
                 for clause in &if_s.elif_else_clauses {
                     if let Some(t) = &clause.test {
-                        let Some((c2, _)) = self.emit_expr(t) else {
+                        let Some((c2, c2t)) = self.emit_expr(t) else {
                             self.ok = false;
                             return;
                         };
+                        if !c2t.is_scalar() {
+                            self.ok = false;
+                            return;
+                        }
                         out.push_str(&format!(" else if ({c2}) {{\n"));
                     } else {
                         out.push_str(" else {\n");
@@ -525,10 +568,14 @@ impl<'a> MethodEmitter<'a> {
                 out.push('\n');
             }
             Stmt::While(w) => {
-                let Some((cond, _)) = self.emit_expr(&w.test) else {
+                let Some((cond, ct)) = self.emit_expr(&w.test) else {
                     self.ok = false;
                     return;
                 };
+                if !ct.is_scalar() {
+                    self.ok = false;
+                    return;
+                }
                 out.push_str(&format!("{pad}while ({cond}) {{\n"));
                 for s in &w.body {
                     self.emit_stmt(s, indent + 1, out);
@@ -554,36 +601,48 @@ impl<'a> MethodEmitter<'a> {
                 }
                 let (st_c, sp_c, step_c) = match call.arguments.args.len() {
                     1 => {
-                        let Some((sp, _)) = self.emit_expr(&call.arguments.args[0]) else {
+                        let Some((sp, spt)) = self.emit_expr(&call.arguments.args[0]) else {
                             self.ok = false;
                             return;
                         };
+                        if !spt.is_scalar() {
+                            self.ok = false;
+                            return;
+                        }
                         ("int64_t(0)".to_string(), sp, "int64_t(1)".to_string())
                     }
                     2 => {
-                        let Some((st, _)) = self.emit_expr(&call.arguments.args[0]) else {
+                        let Some((st, stt)) = self.emit_expr(&call.arguments.args[0]) else {
                             self.ok = false;
                             return;
                         };
-                        let Some((sp, _)) = self.emit_expr(&call.arguments.args[1]) else {
+                        let Some((sp, spt)) = self.emit_expr(&call.arguments.args[1]) else {
                             self.ok = false;
                             return;
                         };
+                        if !stt.is_scalar() || !spt.is_scalar() {
+                            self.ok = false;
+                            return;
+                        }
                         (st, sp, "int64_t(1)".to_string())
                     }
                     3 => {
-                        let Some((st, _)) = self.emit_expr(&call.arguments.args[0]) else {
+                        let Some((st, stt)) = self.emit_expr(&call.arguments.args[0]) else {
                             self.ok = false;
                             return;
                         };
-                        let Some((sp, _)) = self.emit_expr(&call.arguments.args[1]) else {
+                        let Some((sp, spt)) = self.emit_expr(&call.arguments.args[1]) else {
                             self.ok = false;
                             return;
                         };
-                        let Some((step, _)) = self.emit_expr(&call.arguments.args[2]) else {
+                        let Some((step, stept)) = self.emit_expr(&call.arguments.args[2]) else {
                             self.ok = false;
                             return;
                         };
+                        if !stt.is_scalar() || !spt.is_scalar() || !stept.is_scalar() {
+                            self.ok = false;
+                            return;
+                        }
                         (st, sp, step)
                     }
                     _ => {
@@ -715,8 +774,10 @@ impl<'a> MethodEmitter<'a> {
                             None
                         }
                     }
-                    UnaryOp::UAdd => Some((format!("(+({inner}))"), ty)),
-                    UnaryOp::Not => Some((format!("(!({inner}))"), ClsValTy::Bool)),
+                    UnaryOp::UAdd if ty.is_scalar() => Some((format!("(+({inner}))"), ty)),
+                    UnaryOp::Not if ty.is_scalar() => {
+                        Some((format!("(!({inner}))"), ClsValTy::Bool))
+                    }
                     UnaryOp::Invert if ty == ClsValTy::I64 => {
                         Some((format!("(~({inner}))"), ClsValTy::I64))
                     }
@@ -735,19 +796,31 @@ impl<'a> MethodEmitter<'a> {
                 };
                 let mut parts = Vec::new();
                 for v in &b.values {
-                    let (c, _) = self.emit_expr(v)?;
+                    let (c, vt) = self.emit_expr(v)?;
+                    if !vt.is_scalar() {
+                        return None;
+                    }
                     parts.push(format!("({c})"));
                 }
                 Some((parts.join(op), ClsValTy::Bool))
             }
             Expr::If(ie) => {
-                let (cc, _) = self.emit_expr(&ie.test)?;
+                let (cc, ct) = self.emit_expr(&ie.test)?;
+                if !ct.is_scalar() {
+                    return None;
+                }
                 let (tc, tt) = self.emit_expr(&ie.body)?;
                 let (ec, et) = self.emit_expr(&ie.orelse)?;
-                let rt = if tt == ClsValTy::F64 || et == ClsValTy::F64 {
-                    ClsValTy::F64
+                let rt = if tt == ClsValTy::SelfObj && et == ClsValTy::SelfObj {
+                    ClsValTy::SelfObj
+                } else if tt.is_scalar() && et.is_scalar() {
+                    if tt == ClsValTy::F64 || et == ClsValTy::F64 {
+                        ClsValTy::F64
+                    } else {
+                        tt
+                    }
                 } else {
-                    tt
+                    return None;
                 };
                 Some((format!("(({cc}) ? ({tc}) : ({ec}))"), rt))
             }
@@ -755,8 +828,11 @@ impl<'a> MethodEmitter<'a> {
                 if c.ops.len() != 1 || c.operands.len() != 2 {
                     return None;
                 }
-                let (lc, _) = self.emit_expr(&c.operands[0])?;
-                let (rc, _) = self.emit_expr(&c.operands[1])?;
+                let (lc, lt) = self.emit_expr(&c.operands[0])?;
+                let (rc, rt) = self.emit_expr(&c.operands[1])?;
+                if !lt.is_scalar() || !rt.is_scalar() {
+                    return None;
+                }
                 let op = match c.ops[0] {
                     CmpOp::Eq => "==",
                     CmpOp::NotEq => "!=",
@@ -819,6 +895,9 @@ impl<'a> MethodEmitter<'a> {
                     match fn_n.id.as_str() {
                         "abs" if c.arguments.args.len() == 1 => {
                             let (ac, at) = self.emit_expr(&c.arguments.args[0])?;
+                            if !at.is_scalar() {
+                                return None;
+                            }
                             if at == ClsValTy::F64 {
                                 return Some((format!("std::fabs({ac})"), ClsValTy::F64));
                             }
@@ -830,6 +909,9 @@ impl<'a> MethodEmitter<'a> {
                         "min" if c.arguments.args.len() == 2 => {
                             let (ac, at) = self.emit_expr(&c.arguments.args[0])?;
                             let (bc, bt) = self.emit_expr(&c.arguments.args[1])?;
+                            if !at.is_scalar() || !bt.is_scalar() {
+                                return None;
+                            }
                             if at == ClsValTy::F64 || bt == ClsValTy::F64 {
                                 return Some((
                                     format!("pys_min_f64(static_cast<double>({ac}), static_cast<double>({bc}))"),
@@ -844,6 +926,9 @@ impl<'a> MethodEmitter<'a> {
                         "max" if c.arguments.args.len() == 2 => {
                             let (ac, at) = self.emit_expr(&c.arguments.args[0])?;
                             let (bc, bt) = self.emit_expr(&c.arguments.args[1])?;
+                            if !at.is_scalar() || !bt.is_scalar() {
+                                return None;
+                            }
                             if at == ClsValTy::F64 || bt == ClsValTy::F64 {
                                 return Some((
                                     format!("pys_max_f64(static_cast<double>({ac}), static_cast<double>({bc}))"),
@@ -857,6 +942,9 @@ impl<'a> MethodEmitter<'a> {
                         }
                         "int" if c.arguments.args.len() == 1 => {
                             let (ac, at) = self.emit_expr(&c.arguments.args[0])?;
+                            if !at.is_scalar() {
+                                return None;
+                            }
                             if at == ClsValTy::F64 {
                                 return Some((
                                     format!("pys_cast_f64_to_i64(static_cast<double>({ac}), _pys_trap, {line}, {col})"),
@@ -866,11 +954,17 @@ impl<'a> MethodEmitter<'a> {
                             return Some((format!("static_cast<int64_t>({ac})"), ClsValTy::I64));
                         }
                         "float" if c.arguments.args.len() == 1 => {
-                            let (ac, _) = self.emit_expr(&c.arguments.args[0])?;
+                            let (ac, at) = self.emit_expr(&c.arguments.args[0])?;
+                            if !at.is_scalar() {
+                                return None;
+                            }
                             return Some((format!("static_cast<double>({ac})"), ClsValTy::F64));
                         }
                         "round" if c.arguments.args.len() == 1 => {
-                            let (ac, _) = self.emit_expr(&c.arguments.args[0])?;
+                            let (ac, at) = self.emit_expr(&c.arguments.args[0])?;
+                            if !at.is_scalar() {
+                                return None;
+                            }
                             return Some((
                                 format!("pys_round_f64(static_cast<double>({ac}), _pys_trap, {line}, {col})"),
                                 ClsValTy::I64,
@@ -894,51 +988,72 @@ impl<'a> MethodEmitter<'a> {
     ) -> Option<(String, ClsValTy)> {
         match (name, args.len()) {
             ("sqrt", 1) => {
-                let (x, _) = self.emit_expr(&args[0])?;
+                let (x, xt) = self.emit_expr(&args[0])?;
+                if !xt.is_scalar() {
+                    return None;
+                }
                 Some((
                     format!("pys_math_sqrt(static_cast<double>({x}), _pys_trap, {line}, {col})"),
                     ClsValTy::F64,
                 ))
             }
             ("sin", 1) | ("cos", 1) | ("tan", 1) | ("fabs", 1) => {
-                let (x, _) = self.emit_expr(&args[0])?;
+                let (x, xt) = self.emit_expr(&args[0])?;
+                if !xt.is_scalar() {
+                    return None;
+                }
                 Some((
                     format!("std::{name}(static_cast<double>({x}))"),
                     ClsValTy::F64,
                 ))
             }
             ("pow", 2) | ("hypot", 2) => {
-                let (x, _) = self.emit_expr(&args[0])?;
-                let (y, _) = self.emit_expr(&args[1])?;
+                let (x, xt) = self.emit_expr(&args[0])?;
+                let (y, yt) = self.emit_expr(&args[1])?;
+                if !xt.is_scalar() || !yt.is_scalar() {
+                    return None;
+                }
                 Some((
                     format!("std::{name}(static_cast<double>({x}), static_cast<double>({y}))"),
                     ClsValTy::F64,
                 ))
             }
             ("floor", 1) | ("ceil", 1) => {
-                let (x, _) = self.emit_expr(&args[0])?;
+                let (x, xt) = self.emit_expr(&args[0])?;
+                if !xt.is_scalar() {
+                    return None;
+                }
                 Some((
                     format!("pys_math_{name}(static_cast<double>({x}), _pys_trap, {line}, {col})"),
                     ClsValTy::I64,
                 ))
             }
             ("log", 1) | ("log2", 1) | ("log10", 1) | ("exp", 1) | ("asin", 1) | ("acos", 1) => {
-                let (x, _) = self.emit_expr(&args[0])?;
+                let (x, xt) = self.emit_expr(&args[0])?;
+                if !xt.is_scalar() {
+                    return None;
+                }
                 Some((
                     format!("pys_math_{name}(static_cast<double>({x}), _pys_trap, {line}, {col})"),
                     ClsValTy::F64,
                 ))
             }
             ("atan", 1) => {
-                let (x, _) = self.emit_expr(&args[0])?;
+                let (x, xt) = self.emit_expr(&args[0])?;
+                if !xt.is_scalar() {
+                    return None;
+                }
                 Some((
                     format!("pys_math_atan(static_cast<double>({x}))"),
                     ClsValTy::F64,
                 ))
             }
             ("atan2", 2) => {
-                let (y, _) = self.emit_expr(&args[0])?;
-                let (x, _) = self.emit_expr(&args[1])?;
+                let (y, yt) = self.emit_expr(&args[0])?;
+                let (x, xt) = self.emit_expr(&args[1])?;
+                if !yt.is_scalar() || !xt.is_scalar() {
+                    return None;
+                }
                 Some((
                     format!("pys_math_atan2(static_cast<double>({y}), static_cast<double>({x}))"),
                     ClsValTy::F64,
@@ -1359,7 +1474,9 @@ fn emit_native_class(
     // Determine eligible sibling method signatures for direct C++ calls
     let mut sibling_methods: HashMap<String, (Vec<ClsValTy>, ClsValTy, bool)> = HashMap::new();
     for hm in &hc.methods {
-        if hm.name == "__init__" || hm.is_classmethod || hm.is_property {
+        // Keep all dunder methods (__radd__, __float__, __repr__, __eq__, etc.) in Python
+        // so CPython populates tp_as_number/tp_richcompare/etc. accurately.
+        if is_dunder_name(&hm.name) || hm.is_classmethod || hm.is_property {
             continue;
         }
         let Some(&m_ast) = ast_methods.get(&hm.name) else {
@@ -1458,8 +1575,15 @@ fn emit_native_class(
 
         let m_ident = cpp_ident(&hm.name);
         let ret_ct = rty.c_type(&struct_name);
+        let mut unused_silences = String::from("    (void)_pys_trap;\n");
+        if !is_static {
+            unused_silences.push_str("    (void)_self;\n");
+        }
+        for (pn, _) in &pnames {
+            unused_silences.push_str(&format!("    (void){};\n", cpp_ident(pn)));
+        }
         method_impls.push_str(&format!(
-            "\nstatic {ret_ct} _sabik_m_{m_ident}({}) {{\n{}",
+            "\nstatic {ret_ct} _sabik_m_{m_ident}({}) {{\n{unused_silences}{}",
             c_params.join(", "),
             body
         ));
@@ -1548,6 +1672,10 @@ fn emit_native_class(
         ));
         compiled_method_sigs.insert(hm.name.clone(), (ptys, rty, is_static));
         compiled_methods.push(hm.name.clone());
+    }
+
+    if !field_order.iter().any(|f| f.repr.is_scalar()) && compiled_methods.is_empty() {
+        return None;
     }
 
     // Build C struct definition
@@ -1656,6 +1784,11 @@ static void _sabik_dealloc_{cls_ident}({struct_name}* self) {{
     // Build tp_init supporting positional and keyword args!
     let mut init_body = String::new();
     let n_init = init_params.len();
+    let init_self_param = if n_init == 0 {
+        format!("{struct_name}* /*self*/")
+    } else {
+        format!("{struct_name}* self")
+    };
     if n_init == 0 {
         init_body.push_str("    if ((args && PyTuple_GET_SIZE(args) > 0) || (kwds && PyDict_Size(kwds) > 0)) { PyErr_SetString(PyExc_TypeError, \"takes no arguments\"); return -1; }\n    return 0;\n");
     } else {
@@ -1792,7 +1925,7 @@ static void _sabik_dealloc_{cls_ident}({struct_name}* self) {{
     let cpp = format!(
         r#"{CPP_PREAMBLE}
 #ifdef SABIK_HAS_PYTHON_H
-#if PY_VERSION_HEX < 0x030C0000
+#ifndef Py_T_LONGLONG
 #include <structmember.h>
 #define Py_T_LONGLONG T_LONGLONG
 #define Py_T_DOUBLE T_DOUBLE
@@ -1802,9 +1935,16 @@ static void _sabik_dealloc_{cls_ident}({struct_name}* self) {{
 static_assert(sizeof(bool) == 1, "Py_T_BOOL requires 1-byte bool");
 
 {struct_def}
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#endif
 static PyTypeObject {type_name} = {{
     PyVarObject_HEAD_INIT(nullptr, 0)
 }};
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 {gc_funcs}
 static PyObject* _sabik_new_{cls_ident}(PyTypeObject* type, PyObject* /*args*/, PyObject* /*kwds*/) {{
     {struct_name}* self = reinterpret_cast<{struct_name}*>(type->tp_alloc(type, 0));
@@ -1812,7 +1952,7 @@ static PyObject* _sabik_new_{cls_ident}(PyTypeObject* type, PyObject* /*args*/, 
 {new_inits}    return reinterpret_cast<PyObject*>(self);
 }}
 
-static int _sabik_init_{cls_ident}({struct_name}* self, PyObject* args, PyObject* kwds) {{
+static int _sabik_init_{cls_ident}({init_self_param}, PyObject* args, PyObject* kwds) {{
 {init_body}}}
 
 static PyMemberDef _sabik_members_{cls_ident}[] = {{

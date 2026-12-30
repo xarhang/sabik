@@ -1968,10 +1968,12 @@ static inline PyObject* _sabik_fast_getitem_borrowed(PyObject* obj, PyObject* ke
 
 {statics}
 static PyObject* _sabik_impl_{c_symbol}(PyObject* _globals, {args_param}, Py_ssize_t nargs) {{
+    (void)_globals;
     if (nargs != {nparams}) {{
         Py_RETURN_NOTIMPLEMENTED;
     }}
     PyObject* _builtins = PyEval_GetBuiltins();
+    (void)_builtins;
 {local_decls}{param_binds}{body}    Py_RETURN_NONE;
 }}
 

@@ -53,6 +53,8 @@ You are working with **Sabik (`sabik`)**, a strict-typed Python superset (`.pys`
 6. **Run safely or fuzz boundaries:**
    ```bash
    sabik run --sandbox --max-time-ms 3000 --max-mem-mb 256 <file>
+   sabik optimize-deps packaging --json
+   sabik run --opt-deps app.py
    sabik test <file> --fuzz --json
    ```
 
@@ -82,7 +84,7 @@ No `from typing import ...` is required in `.pys`. The built-in prelude provides
   - Annotate all function parameters and return types (`E003` otherwise; auto-fixable with `--fix`), keep `Final[T]` immutable (`E002`), and ensure definite-return paths (including exhaustive `match`).
   - Do not reassign variables to incompatible types (`E002`).
   - Narrow unions cleanly with `if x is None: return ...`, `if x is not None:`, `if isinstance(x, T):`, `TypeGuard[T]`/`TypeIs[T]`, `not`/`and`/`or`, `assert`, and `match`/`case`.
-  - Supports `Literal[...]`, PEP 695 `type Alias = ...`, `NewType`, `Enum`/`StrEnum`/`IntEnum`, `TypeVar("T")` / `Generic` / `ParamSpec` / `Concatenate` / PEP 695 `def f[T]` / `def f[**P, R]`, `@overload`, `Self`, `TypedDict(total=False)`/`Required`/`NotRequired`, structural `Protocol` matching, `@dataclass`, `tuple[T, ...]`, strict `Callable[[A, B], R]`, dict/list/tuple/starred unpacking, `@property`/`@classmethod`/`@staticmethod`, `*args: T`/`**kwargs: V`, `with` (`__enter__`/`open`), `except Exc as e:`, `SetComp`/`DictComp`/generator typing, strict keyword arguments (`E006`), 15 bundled stdlib stubs, and PEP 561 `.venv`/`PYTHONPATH` `-stubs`/`py.typed` resolution.
+  - Supports `Literal[...]`, PEP 695 `type Alias = ...`, `NewType`, `Enum`/`StrEnum`/`IntEnum`, `TypeVar("T")` / `Generic` / `ParamSpec` / `Concatenate` / PEP 695 `def f[T]` / `def f[**P, R]`, `@overload`, `Self`, `TypedDict(total=False)`/`Required`/`NotRequired`, structural `Protocol` matching, `@dataclass`, `tuple[T, ...]`, strict `Callable[[A, B], R]`, dict/list/tuple/starred unpacking, `@property`/`@classmethod`/`@staticmethod`, `*args: T`/`**kwargs: V`, `with` (`__enter__`/`open`), `except Exc as e:`, `SetComp`/`DictComp`/generator typing, strict keyword arguments (`E006`), 31 bundled stdlib stubs, and PEP 561 `.venv`/`PYTHONPATH` `-stubs`/`py.typed` resolution.
   - `async def` functions produce `Awaitable[T]`; `await expr` unwraps `T`.
 - **Multi-file `.pys` projects:**
   - Supports relative imports (`from .models import Order`, `from ..shared import Pair`) across nested `.pys` packages.
@@ -107,6 +109,7 @@ When a pure typed loop unexpectedly reports `python-fallback` in `sabik explain`
 - Replace boxed `list[int]` / `list[float]` loop parameters with `i64_array([...])` / `f64_array([...])` when avoiding per-element Python boxing overhead.
 - Inside `for i in par_range(n):`, loop-local nested `for j in range(...):` loops, 1D `out[i]`, 2D row-disjoint `out[i * cols + j]`, `min`/`max` reductions, and `@fast_math` float `+=` reductions are supported; avoid shared container mutations and `out[j]` writes (`E012`).
 - Pure numeric loops support `break`/`continue`, ternary `a if c else b`, single-eval chained comparisons, direct `for x in arr:`, extended `math.*` (`asin`/`acos`/`atan`/`atan2`/`isnan`/`isinf`/`isfinite`), 2-arg `min`/`max`, `static inline` helpers taking buffers/structs, scalar `interface` struct returns, and optional CPython C-API `METH_FASTCALL` (`Py_buffer` + scalars) bindings (`SABIK_NO_CAPI=1` disables; `ctypes` fallback uses a direct `array.array` fast-path).
+- With `Python.h` (or `SABIK_PYTHON_INCLUDE`), Sabik also compiles: (1) **`PyMemberDef` native classes** (`tp_dictoffset = 0`, GC `tp_traverse`/`tp_clear`, hybrid `__slots__ = ()` subclass for uncompiled methods/dunders, direct `NativeClassPtr` field loops), (2) **top-level & `__main__` loop auto-outlining** (`range(N >= 1024)` / runtime `range` / `par_range` with `SourceMap`), (3) **native `str` (`StrView`/`OwnedStr`) & `dict[int|str, int|float]` (`std::unordered_map`)**, (4) **Turbo `CompiledCapi`** for dynamic `list`/`dict`/`range` functions with BigInt/float/custom-object fallback, and (5) **dependency AOT** via `sabik optimize-deps <pkg...>` + `sabik run --opt-deps`.
 - Note on math parity: native loops use `-ffp-contract=off`, Python floor division/modulo (`-7 // 2 == -4`), banker's `round(2.5) == 2`, and trap `int64` overflow back to Python arbitrary-precision `int`.
 
 ---

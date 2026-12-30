@@ -37,12 +37,13 @@ Sabik (`sabik`) is a strict static type checker and hybrid C++20 hot-loop compil
    - `@pure` rejects transitive side effects (`fs_read`, `fs_write`, `net`, `env`, `subprocess`, `ffi_ctypes`, `dynamic_exec`) (`E011`).
    - `@allow("fs_read")` limits transitive effects to the declared capabilities (`E011`).
    - `for i in par_range(n):` allows loop-local nested loops, `out[i]`, 2D `out[i * cols + j]`, `min`/`max` & `@fast_math` float `+=` reductions; rejects races & `out[j]` (`E012`).
-   - C++20 lowers `break`/`continue`, ternary, chained cmp, `for x in arr:`, extended `math.*`, `min`/`max`, and list/struct/buffer helpers (`METH_FASTCALL` `Py_buffer`/lists/structs if `Python.h` found, else `ctypes` + `array.array` fast-path).
+   - C++20 lowers `break`/`continue`, ternary, chained cmp, `for x in arr:`, extended `math.*`, `min`/`max`, list/struct/buffer/native `str` & `dict` (`METH_FASTCALL` if `Python.h` found, else `ctypes`), `PyMemberDef` classes (`tp_dictoffset=0`, hybrid `__slots__=()`, `NativeClassPtr` loops), top-level loop outlining, and Turbo `CompiledCapi`.
 
 ## CLI Commands
 - `sabik docs [--llm | --llm-full]` — print concise or complete AI-readable docs.
 - `sabik check <file|dir> [--format human|json|sarif] [--fix] [--stdin --as <path>] [--strict]` — parallel cached check / SARIF / auto-fix.
-- `sabik run <file> [--strict] [--embedded] [--sandbox --allow-read=... --allow-net]` — hybrid C++20 + CPython (Linux Landlock/Seccomp, macOS Seatbelt/rlimit/RSS, Windows AppContainer/Job).
+- `sabik run <file> [--strict] [--embedded] [--opt-deps] [--sandbox --allow-read=... --allow-net]` — hybrid C++20/C-API + CPython (Linux/macOS/Windows sandbox).
+- `sabik optimize-deps <pkg...> [--json]` — AOT-compile pure-Python deps for `--opt-deps`.
 - `sabik audit <file|dir> [--json]` / `sabik migrate <file|dir> [--write] [--json]` — capability audit & `.py`→`.pys` migration.
 - `sabik test [path] [--json] [--fuzz]` — contract tests & differential C++20-vs-CPython fuzzer.
 - `sabik explain <file> [--json]` / `sabik inspect <file> --target py|cpp` — tiers, effects & generated code.
