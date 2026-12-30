@@ -156,11 +156,12 @@ cargo install sabik --no-default-features
 # Optional: embedded PyO3 mode (in-process CPython + Rust serde_json fast-path)
 cargo install sabik</code></pre>
 
-        <h3 id="install-vscode">VS Code / Cursor Extension (<code>.vsix</code> + Pro LSP)</h3>
-        <p>A zero-dependency extension lives under <code>editors/vscode/</code> (no <code>npm install</code> needed). Install the packaged <code>.vsix</code> from GitHub Releases or build it locally with Python's stdlib packager:</p>
+        <h3 id="install-vscode">VS Code / Cursor / Zed Extensions (Pro LSP)</h3>
+        <p>A zero-dependency extension (<code>xarhang.sabik-vscode</code>) is published on the <a href="https://open-vsx.org/extension/xarhang/sabik-vscode" target="_blank" rel="noopener">Open VSX Registry</a> (for Cursor, Antigravity, VSCodium, and Windsurf) and lives under <code>editors/vscode/</code> (no <code>npm install</code> needed). You can also install the <code>.vsix</code> from GitHub Releases or build it locally with Python's stdlib packager:</p>
         <pre data-lang="bash" data-title="Install VS Code / Cursor extension" data-copy><code>code --install-extension sabik-vscode-0.2.0.vsix
 # Or build locally (zero dependencies):
 python3 scripts/package_vsix.py --out dist/</code></pre>
+        <p>A native Rust-WASM extension for <strong>Zed</strong> is available under <code>editors/zed/</code> (run <code>zed: install dev extension</code> and select <code>editors/zed/</code>; it uses <code>sabik</code> on <code>PATH</code> or auto-downloads the matching GitHub Release binary).</p>
         <p>If <code>sabik</code> is not on your shell <code>PATH</code>, set <code>"sabik.lsp.path": "/path/to/sabik"</code> in your editor settings. The extension enables syntax highlighting, live diagnostics, Quick Fix code actions, rich hover, <code>documentSymbol</code>, <code>workspace/symbol</code>, <code>signatureHelp</code>, <code>prepareRename</code>/<code>rename</code>, document formatting, execution-tier inlay hints, and cross-file references.</p>
 
         <h3 id="install-init">Project Scaffolding (<code>sabik init</code>)</h3>

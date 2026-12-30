@@ -192,9 +192,12 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
 
   publish-vsix:
-    name: Publish VS Code / Open VSX Extension (optional secrets)
+    name: Publish VS Code / Open VSX Extension (OIDC or optional secrets)
     needs: [build-vsix]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -210,7 +213,7 @@ jobs:
           if [ -n "$OVSX_PAT" ]; then
             npx --yes ovsx publish "$VSIX" -p "$OVSX_PAT"
           else
-            echo "Skipping Open VSX publish (OVSX_PAT secret not set)."
+            npx --yes ovsx publish "$VSIX" --trusted-publishing || echo "Skipping Open VSX OIDC publish (Trusted Publisher not yet active/registered)."
           fi
           if [ -n "$VSCE_PAT" ]; then
             npx --yes @vscode/vsce publish --packagePath "$VSIX" -p "$VSCE_PAT"

@@ -2,6 +2,10 @@
 
 Provides `.pys` syntax highlighting (`interface`, `i64_array`, `f64_array`, `par_range`, `parse_json`, `schema_of`, `@pure`, `@allow`, `@fast_math`, plus full Python 3.14 syntax), indentation rules, and a zero-dependency LSP client wired to `sabik lsp` for live type/capability diagnostics and execution-tier hover info.
 
+## Install from Open VSX (Cursor / Antigravity / VSCodium / Windsurf)
+
+Install **`Sabik (.pys)`** (`xarhang.sabik-vscode`) directly from the [Open VSX Registry](https://open-vsx.org/extension/xarhang/sabik-vscode), or search for `Sabik` in your editor's Extensions view.
+
 ## Install from `.vsix`
 
 1. Install `sabik` (e.g. via `pip install sabik`, `./install.sh`, or `cargo install sabik` so `sabik` is on your `PATH`).
@@ -22,4 +26,4 @@ If `sabik` is not on your `PATH`, set `"sabik.lsp.path": "/path/to/sabik"` in yo
 
 ## Publishing (Open VSX & VS Code Marketplace)
 
-Publisher ID is **`xarhang`** (`xarhang.sabik-vscode`). Setting GitHub Actions secrets `OVSX_PAT` (Open VSX) and/or `VSCE_PAT` (VS Code Marketplace) enables automatic publishing inside `.github/workflows/release.yml` on every `v*` tag.
+Publisher ID is **`xarhang`** (`xarhang.sabik-vscode`). `.github/workflows/release.yml` supports Open VSX **Trusted Publishing (OIDC)** (`id-token: write`, `--trusted-publishing`, no long-lived token required) once registered under `xarhang` / `xarhang/sabik` / `release.yml`, as well as optional `OVSX_PAT` and `VSCE_PAT` secrets for token-based publishing.
