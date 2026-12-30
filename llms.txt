@@ -27,7 +27,7 @@ Sabik (`sabik`) is a strict static type checker and hybrid C++20 hot-loop compil
 4. **Strict Checking & Narrowing:**
    - Function params require annotations (`E003`, `--fix` patches); `Final`/mismatch reassignment emits `E002`; definite-return enforced.
    - Narrowing: `is None`/`is not None`, `isinstance`, `TypeGuard`/`TypeIs`, `not`/`and`/`or`, `assert`, `match`/`case` (with `Enum`/`Literal` exhaustiveness).
-   - Supports `Literal`, `type Alias`, `NewType`, `Enum`/`StrEnum`/`IntEnum`, `Generic`/`ParamSpec`/`TypeVarTuple`/`Unpack`, `@overload`, `Self`, `TypedDict(total=False)`/`Required`/`NotRequired`, `Protocol`, `@dataclass`, `tuple[T,...]`, strict `Callable`, unpacking, `@property`/`@classmethod`/`@staticmethod`, `*args`/`**kwargs`, `with`/`except`, `SetComp`/`DictComp`, strict kwargs (`E006`), 31 stdlib stubs, & PEP 561 `.venv` `-stubs`/`py.typed`.
+   - Supports `Literal`, `type Alias[T]`, `NewType`, `Enum`/`StrEnum`/`IntEnum`, `Generic`/`TypeVar` bounds & variance/`ParamSpec`/`TypeVarTuple`/`Unpack`, `@overload`, `Self`, `TypedDict`/`ReadOnly`/`closed`, `@final`/`Final`/`ClassVar`/`@override`, `Protocol`, `@dataclass`, `NamedTuple`, `ABC`, `assert_type`/`reveal_type`/`assert_never`, 753 bundled `typeshed` stdlib `.pyi` stubs, & PEP 561 `.venv`.
    - `async def`/`for`/`with` & `AsyncGenerator` handled. Local `.pys` pkgs support relative imports & auto-stage C++20 bridges.
 5. **Typed Buffers & Boundary Parsing:**
    - `i64_array([...])`, `f64_array([...])`, and 64-bit C-contiguous `memoryview` / NumPy buffers pass zero-copy to native C++20 loops.

@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "sabik"
-version = "0.2.0"
+version = "0.2.1"
 description = "Sabik — AI-Native Strict-Typed Python Superset (.pys), Hybrid C++20 Compiler & Capability Sandbox"
 readme = "README.md"
 license = { text = "MIT" }

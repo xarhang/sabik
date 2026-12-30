@@ -32,6 +32,58 @@ pub struct ProtocolShape {
     pub name: String,
     pub methods: BTreeMap<String, FunctionSig>,
     pub attrs: BTreeMap<String, PysType>,
+    #[serde(default)]
+    pub is_runtime_checkable: bool,
+    #[serde(default)]
+    pub readonly_attrs: std::collections::BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct TypedDictMeta {
+    pub total: bool,
+    pub closed: bool,
+    pub extra_items: Option<PysType>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct DataclassField {
+    pub name: String,
+    pub ty: PysType,
+    pub has_default: bool,
+    pub init: bool,
+    pub kw_only: bool,
+    pub alias: Option<String>,
+    pub is_classvar: bool,
+    pub is_initvar: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct DataclassInfo {
+    pub frozen: bool,
+    pub kw_only: bool,
+    pub init: bool,
+    pub order: bool,
+    pub fields: Vec<DataclassField>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Variance {
+    #[default]
+    Invariant,
+    Covariant,
+    Contravariant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TypeVarDef {
+    pub name: String,
+    pub bound: Option<PysType>,
+    pub constraints: Vec<PysType>,
+    pub variance: Variance,
+    pub default: Option<PysType>,
+    pub is_param_spec: bool,
+    pub is_tuple: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -39,6 +91,10 @@ pub struct FieldSig {
     pub name: String,
     pub ty: PysType,
     pub has_default: bool,
+    #[serde(default)]
+    pub is_readonly: bool,
+    #[serde(default)]
+    pub is_required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc: Option<String>,
 }
@@ -623,8 +679,19 @@ pub struct TypeEnv {
     pub class_methods: BTreeMap<String, BTreeMap<String, FunctionSig>>,
     pub class_parents: BTreeMap<String, Vec<String>>,
     pub class_type_params: BTreeMap<String, Vec<String>>,
+    pub class_generic_bases: BTreeMap<String, Vec<(String, Vec<PysType>)>>,
+    pub type_vars: BTreeMap<String, TypeVarDef>,
+    pub type_alias_params: BTreeMap<String, Vec<String>>,
     pub protocols: BTreeMap<String, ProtocolShape>,
     pub dataclasses: BTreeMap<String, ObjectShape>,
+    pub dataclass_infos: BTreeMap<String, DataclassInfo>,
+    pub typed_dict_meta: BTreeMap<String, TypedDictMeta>,
+    pub named_tuples: BTreeMap<String, ObjectShape>,
+    pub final_classes: std::collections::HashSet<String>,
+    pub final_methods: std::collections::HashSet<(String, String)>,
+    pub final_attrs: HashMap<String, std::collections::HashSet<String>>,
+    pub class_vars: HashMap<String, std::collections::HashSet<String>>,
+    pub abstract_methods: HashMap<String, std::collections::HashSet<String>>,
     pub type_aliases: BTreeMap<String, PysType>,
     pub enums: BTreeMap<String, PysType>,
     pub overloads: HashMap<String, Vec<FunctionSig>>,
@@ -1004,8 +1071,19 @@ impl TypeEnv {
             class_methods: BTreeMap::new(),
             class_parents,
             class_type_params: BTreeMap::new(),
+            class_generic_bases: BTreeMap::new(),
+            type_vars: BTreeMap::new(),
+            type_alias_params: BTreeMap::new(),
             protocols: BTreeMap::new(),
             dataclasses: BTreeMap::new(),
+            dataclass_infos: BTreeMap::new(),
+            typed_dict_meta: BTreeMap::new(),
+            named_tuples: BTreeMap::new(),
+            final_classes: std::collections::HashSet::new(),
+            final_methods: std::collections::HashSet::new(),
+            final_attrs: HashMap::new(),
+            class_vars: HashMap::new(),
+            abstract_methods: HashMap::new(),
             type_aliases: BTreeMap::new(),
             enums: BTreeMap::new(),
             overloads: HashMap::new(),
@@ -1013,7 +1091,8 @@ impl TypeEnv {
         }
     }
 
-    /// Build a `TypeVar -> concrete_arg` substitution map for a specialized `GenericClass`.
+    /// Build a `TypeVar -> concrete_arg` substitution map for a specialized `GenericClass`,
+    /// filling any omitted trailing parameters from their `TypeVarDef.default`.
     pub fn generic_subst_map(
         &self,
         class_name: &str,
@@ -1021,11 +1100,120 @@ impl TypeEnv {
     ) -> HashMap<String, PysType> {
         let mut map = HashMap::new();
         if let Some(params) = self.class_type_params.get(class_name) {
-            for (p, a) in params.iter().zip(args.iter()) {
-                map.insert(p.clone(), a.clone());
+            for (i, p) in params.iter().enumerate() {
+                if let Some(a) = args.get(i) {
+                    map.insert(p.clone(), a.clone());
+                } else if let Some(def) = self.type_vars.get(p).and_then(|tv| tv.default.clone()) {
+                    let sub = def.substitute(&map);
+                    map.insert(p.clone(), sub);
+                }
             }
         }
         map
+    }
+
+    /// Build a `TypeVar -> concrete_arg` substitution map for a generic `type` alias.
+    pub fn alias_subst_map(&self, alias_name: &str, args: &[PysType]) -> HashMap<String, PysType> {
+        let mut map = HashMap::new();
+        if let Some(params) = self.type_alias_params.get(alias_name) {
+            for (i, p) in params.iter().enumerate() {
+                if let Some(a) = args.get(i) {
+                    map.insert(p.clone(), a.clone());
+                } else if let Some(def) = self.type_vars.get(p).and_then(|tv| tv.default.clone()) {
+                    let sub = def.substitute(&map);
+                    map.insert(p.clone(), sub);
+                }
+            }
+        }
+        map
+    }
+
+    /// Validate that a concrete type argument satisfies a `TypeVar`'s `bound` or `constraints`.
+    pub fn check_type_var_satisfies(&self, arg: &PysType, tv: &TypeVarDef) -> Result<(), String> {
+        if matches!(arg, PysType::Any | PysType::Unknown | PysType::Never) {
+            return Ok(());
+        }
+        if let PysType::TypeVar(other_name) = arg {
+            if other_name == &tv.name {
+                return Ok(());
+            }
+            if let Some(other_def) = self.type_vars.get(other_name) {
+                if let Some(bound) = &tv.bound {
+                    if let Some(other_bound) = &other_def.bound {
+                        if self.is_assignable(other_bound, bound) {
+                            return Ok(());
+                        }
+                        return Err(format!(
+                            "TypeVar '{other_name}' (bound '{other_bound}') does not satisfy bound '{bound}' of '{}'",
+                            tv.name
+                        ));
+                    }
+                    return Err(format!(
+                        "Unbounded TypeVar '{other_name}' does not satisfy bound '{bound}' of '{}'",
+                        tv.name
+                    ));
+                }
+            }
+            return Ok(());
+        }
+        if let Some(bound) = &tv.bound {
+            if !self.is_assignable(arg, bound) {
+                return Err(format!(
+                    "Type argument '{arg}' is incompatible with bound '{bound}' of TypeVar '{}'",
+                    tv.name
+                ));
+            }
+        }
+        if !tv.constraints.is_empty() && !tv.constraints.iter().any(|c| self.is_equivalent(arg, c))
+        {
+            let opts: Vec<String> = tv.constraints.iter().map(|c| c.to_string()).collect();
+            return Err(format!(
+                "Type argument '{arg}' does not match constraints ({}) of TypeVar '{}'",
+                opts.join(", "),
+                tv.name
+            ));
+        }
+        Ok(())
+    }
+
+    /// Resolve a `GenericClass` specialization of an ancestor base class if present.
+    pub fn find_generic_base_args(
+        &self,
+        sub: &str,
+        sub_args: &[PysType],
+        target_base: &str,
+    ) -> Option<Vec<PysType>> {
+        if sub == target_base {
+            return Some(sub_args.to_vec());
+        }
+        let mut visited = std::collections::HashSet::new();
+        self.find_generic_base_args_inner(sub, sub_args, target_base, &mut visited)
+    }
+
+    fn find_generic_base_args_inner(
+        &self,
+        cur: &str,
+        cur_args: &[PysType],
+        target: &str,
+        visited: &mut std::collections::HashSet<String>,
+    ) -> Option<Vec<PysType>> {
+        if !visited.insert(cur.to_string()) {
+            return None;
+        }
+        let sm = self.generic_subst_map(cur, cur_args);
+        let bases = self.class_generic_bases.get(cur)?;
+        for (bname, bargs) in bases {
+            let sub_bargs: Vec<PysType> = bargs.iter().map(|a| a.substitute(&sm)).collect();
+            if bname == target {
+                return Some(sub_bargs);
+            }
+            if let Some(found) =
+                self.find_generic_base_args_inner(bname, &sub_bargs, target, visited)
+            {
+                return Some(found);
+            }
+        }
+        None
     }
 
     /// Check assignability taking `StrEnum` / `IntEnum`, class inheritance, nested containers,
@@ -1043,6 +1231,128 @@ impl TypeEnv {
             }
             PysType::Class(c) => format!("cls:{c}"),
             other => other.canonical_python_annotation(),
+        }
+    }
+
+    pub fn is_equivalent(&self, a: &PysType, b: &PysType) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        self.is_equivalent_inner(a, b, &mut seen, 0)
+    }
+
+    fn is_equivalent_inner(
+        &self,
+        a: &PysType,
+        b: &PysType,
+        seen: &mut std::collections::HashSet<(String, String)>,
+        depth: usize,
+    ) -> bool {
+        if depth > 12 {
+            return true;
+        }
+        // Unfold non-generic type aliases first
+        if let PysType::Class(name) = a {
+            if let Some(al) = self.type_aliases.get(name) {
+                let pair = (format!("eq_a:{name}"), b.canonical_python_annotation());
+                if !seen.insert(pair.clone()) {
+                    return true;
+                }
+                let ok = self.is_equivalent_inner(al, b, seen, depth + 1);
+                seen.remove(&pair);
+                return ok;
+            }
+        }
+        if let PysType::Class(name) = b {
+            if let Some(al) = self.type_aliases.get(name) {
+                let pair = (a.canonical_python_annotation(), format!("eq_b:{name}"));
+                if !seen.insert(pair.clone()) {
+                    return true;
+                }
+                let ok = self.is_equivalent_inner(a, al, seen, depth + 1);
+                seen.remove(&pair);
+                return ok;
+            }
+        }
+        if matches!(a, PysType::Any | PysType::Unknown)
+            || matches!(b, PysType::Any | PysType::Unknown)
+        {
+            return matches!(a, PysType::Any | PysType::Unknown)
+                && matches!(b, PysType::Any | PysType::Unknown);
+        }
+        if a == b {
+            return true;
+        }
+        match (a, b) {
+            (PysType::Bool, PysType::Int)
+            | (PysType::Int, PysType::Bool)
+            | (PysType::Int, PysType::Float)
+            | (PysType::Float, PysType::Int)
+            | (PysType::Bool, PysType::Float)
+            | (PysType::Float, PysType::Bool) => false,
+            (PysType::Literal(la), PysType::Literal(lb)) => {
+                la.len() == lb.len() && la.iter().all(|v| lb.contains(v))
+            }
+            (PysType::Literal(_), _) | (_, PysType::Literal(_)) => false,
+            (PysType::List(x), PysType::List(y))
+            | (PysType::Sequence(x), PysType::Sequence(y))
+            | (PysType::Set(x), PysType::Set(y))
+            | (PysType::VarTuple(x), PysType::VarTuple(y))
+            | (PysType::Awaitable(x), PysType::Awaitable(y))
+            | (PysType::AsyncIterable(x), PysType::AsyncIterable(y))
+            | (PysType::TypeGuard(x), PysType::TypeGuard(y))
+            | (PysType::TypeIs(x), PysType::TypeIs(y)) => {
+                self.is_equivalent_inner(x, y, seen, depth + 1)
+            }
+            (PysType::Dict(k1, v1), PysType::Dict(k2, v2)) => {
+                self.is_equivalent_inner(k1, k2, seen, depth + 1)
+                    && self.is_equivalent_inner(v1, v2, seen, depth + 1)
+            }
+            (PysType::Tuple(xs), PysType::Tuple(ys)) => {
+                xs.len() == ys.len()
+                    && xs
+                        .iter()
+                        .zip(ys.iter())
+                        .all(|(x, y)| self.is_equivalent_inner(x, y, seen, depth + 1))
+            }
+            (PysType::Union(xs), PysType::Union(ys)) => {
+                xs.iter().all(|x| {
+                    ys.iter()
+                        .any(|y| self.is_equivalent_inner(x, y, seen, depth + 1))
+                }) && ys.iter().all(|y| {
+                    xs.iter()
+                        .any(|x| self.is_equivalent_inner(x, y, seen, depth + 1))
+                })
+            }
+            (PysType::GenericClass(na, aa), PysType::GenericClass(nb, ba)) => {
+                na == nb
+                    && aa.len() == ba.len()
+                    && aa
+                        .iter()
+                        .zip(ba.iter())
+                        .all(|(x, y)| self.is_equivalent_inner(x, y, seen, depth + 1))
+            }
+            (PysType::Class(ca), PysType::Protocol(pb)) => ca == &pb.name,
+            (PysType::Protocol(pa), PysType::Class(cb)) => &pa.name == cb,
+            (PysType::Protocol(pa), PysType::Protocol(pb)) => pa.name == pb.name,
+            (
+                PysType::Callable {
+                    params: pa,
+                    ret: ra,
+                    ..
+                },
+                PysType::Callable {
+                    params: pb,
+                    ret: rb,
+                    ..
+                },
+            ) => {
+                pa.len() == pb.len()
+                    && pa
+                        .iter()
+                        .zip(pb.iter())
+                        .all(|(x, y)| self.is_equivalent_inner(x, y, seen, depth + 1))
+                    && self.is_equivalent_inner(ra, rb, seen, depth + 1)
+            }
+            _ => false,
         }
     }
 
@@ -1123,32 +1433,155 @@ impl TypeEnv {
                 .iter()
                 .any(|e| self.is_assignable_inner(actual, e, seen, depth + 1));
         }
+        // Check Callable vs Protocol with `__call__`
+        if let (
+            PysType::Callable {
+                params: cparams,
+                ret: cret,
+                min_params,
+            },
+            PysType::Protocol(proto),
+        ) = (actual, expected)
+        {
+            if let Some(call_sig) = proto.methods.get("__call__") {
+                let pparams: Vec<&ParamSig> = call_sig
+                    .params
+                    .iter()
+                    .filter(|p| p.name != "self")
+                    .collect();
+                let required_p = pparams.iter().filter(|p| !p.has_default).count();
+                if let Some(min_c) = min_params {
+                    if *min_c > required_p {
+                        return false;
+                    }
+                }
+                if !call_sig.is_variadic && cparams.len() > pparams.len() {
+                    return false;
+                }
+                for (cp, pp) in cparams.iter().zip(pparams.iter()) {
+                    if !self.is_assignable_inner(&pp.ty, cp, seen, depth + 1) {
+                        return false;
+                    }
+                }
+                return self.is_assignable_inner(cret, &call_sig.return_type, seen, depth + 1);
+            }
+        }
+        // Check Callable vs Callable (contravariant params, covariant return)
+        if let (
+            PysType::Callable {
+                params: pa,
+                ret: ra,
+                min_params: ma,
+            },
+            PysType::Callable {
+                params: pb,
+                ret: rb,
+                min_params: mb,
+            },
+        ) = (actual, expected)
+        {
+            if !pa.is_empty() || !pb.is_empty() {
+                if let (Some(min_a), Some(min_b)) = (ma, mb) {
+                    if min_a > min_b {
+                        return false;
+                    }
+                }
+                if pa.len() < pb.len() && ma.is_some() {
+                    return false;
+                }
+                for (a_param, b_param) in pa.iter().zip(pb.iter()) {
+                    // Contravariant parameter position: expected param must be assignable to actual param
+                    if !self.is_assignable_inner(b_param, a_param, seen, depth + 1) {
+                        return false;
+                    }
+                }
+            }
+            return self.is_assignable_inner(ra, rb, seen, depth + 1);
+        }
+        // Check TypeVar bound on LHS
+        if let PysType::TypeVar(tv_name) = actual {
+            if let Some(bound) = self.type_vars.get(tv_name).and_then(|tv| tv.bound.as_ref()) {
+                if self.is_assignable_inner(bound, expected, seen, depth + 1) {
+                    return true;
+                }
+            }
+        }
         match (actual, expected) {
-            (PysType::Class(cname), PysType::Protocol(proto)) => {
-                self.missing_protocol_member(cname, proto).is_none()
-            }
-            (PysType::GenericClass(cname, _), PysType::Protocol(proto)) => {
-                self.missing_protocol_member(cname, proto).is_none()
-            }
+            (PysType::Class(cname), PysType::Protocol(proto)) => self
+                .missing_protocol_member_inner(cname, proto, seen, depth + 1)
+                .is_none(),
+            (PysType::GenericClass(cname, _), PysType::Protocol(proto)) => self
+                .missing_protocol_member_inner(cname, proto, seen, depth + 1)
+                .is_none(),
             (PysType::Class(a), PysType::Class(b)) => self.is_subclass(a, b),
             (PysType::GenericClass(a, aa), PysType::GenericClass(b, ba)) => {
                 if !self.is_subclass(a, b) {
                     return false;
                 }
-                if a == b && aa.len() == ba.len() {
-                    aa.iter()
-                        .zip(ba.iter())
-                        .all(|(x, y)| self.is_assignable_inner(x, y, seen, depth + 1))
+                let mapped_args = if a == b {
+                    aa.clone()
+                } else if let Some(found) = self.find_generic_base_args(a, aa, b) {
+                    found
                 } else {
-                    aa.len() != ba.len()
+                    return aa.len() != ba.len()
                         || aa
                             .iter()
                             .zip(ba.iter())
-                            .all(|(x, y)| self.is_assignable_inner(x, y, seen, depth + 1))
+                            .all(|(x, y)| self.is_assignable_inner(x, y, seen, depth + 1));
+                };
+                if mapped_args.len() != ba.len() {
+                    return true;
                 }
+                let tparams = self.class_type_params.get(b);
+                mapped_args
+                    .iter()
+                    .zip(ba.iter())
+                    .enumerate()
+                    .all(|(i, (x, y))| {
+                        let variance = tparams
+                            .and_then(|ps| ps.get(i))
+                            .and_then(|pname| self.type_vars.get(pname))
+                            .map(|tv| tv.variance)
+                            .unwrap_or(Variance::Covariant);
+                        match variance {
+                            Variance::Covariant => self.is_assignable_inner(x, y, seen, depth + 1),
+                            Variance::Contravariant => {
+                                self.is_assignable_inner(y, x, seen, depth + 1)
+                            }
+                            Variance::Invariant => self.is_equivalent_inner(x, y, seen, depth + 1),
+                        }
+                    })
             }
             (PysType::GenericClass(a, _), PysType::Class(b)) => self.is_subclass(a, b),
-            (PysType::Class(a), PysType::GenericClass(b, _)) => self.is_subclass(a, b),
+            (PysType::Class(a), PysType::GenericClass(b, ba)) => {
+                if !self.is_subclass(a, b) {
+                    return false;
+                }
+                if let Some(found) = self.find_generic_base_args(a, &[], b) {
+                    if found.len() == ba.len() {
+                        let tparams = self.class_type_params.get(b);
+                        return found.iter().zip(ba.iter()).enumerate().all(|(i, (x, y))| {
+                            let variance = tparams
+                                .and_then(|ps| ps.get(i))
+                                .and_then(|pname| self.type_vars.get(pname))
+                                .map(|tv| tv.variance)
+                                .unwrap_or(Variance::Covariant);
+                            match variance {
+                                Variance::Covariant => {
+                                    self.is_assignable_inner(x, y, seen, depth + 1)
+                                }
+                                Variance::Contravariant => {
+                                    self.is_assignable_inner(y, x, seen, depth + 1)
+                                }
+                                Variance::Invariant => {
+                                    self.is_equivalent_inner(x, y, seen, depth + 1)
+                                }
+                            }
+                        });
+                    }
+                }
+                true
+            }
             (PysType::GenericClass(cname, args), PysType::Sequence(b)) => {
                 if self.is_subclass(cname, "Sequence")
                     || self.is_subclass(cname, "Iterable")
@@ -1180,6 +1613,7 @@ impl TypeEnv {
             {
                 true
             }
+            (PysType::Class(a), PysType::I64Array | PysType::F64Array) if a == "array" => true,
             (PysType::List(a), PysType::List(b)) => self.is_assignable_inner(a, b, seen, depth + 1),
             (PysType::Sequence(a), PysType::Sequence(b))
             | (PysType::List(a), PysType::Sequence(b))
@@ -1351,6 +1785,86 @@ impl TypeEnv {
         self.lookup_class_attr_inner(class_name, attr, &mut visited)
     }
 
+    pub fn has_class_var(&self, class_name: &str, attr: &str) -> bool {
+        let mut visited = std::collections::HashSet::new();
+        self.has_class_var_inner(class_name, attr, &mut visited)
+    }
+
+    fn has_class_var_inner(
+        &self,
+        class_name: &str,
+        attr: &str,
+        visited: &mut std::collections::HashSet<String>,
+    ) -> bool {
+        if !visited.insert(class_name.to_string()) {
+            return false;
+        }
+        if self
+            .class_vars
+            .get(class_name)
+            .is_some_and(|s| s.contains(attr))
+        {
+            return true;
+        }
+        self.class_parents.get(class_name).is_some_and(|ps| {
+            ps.iter()
+                .any(|p| self.has_class_var_inner(p, attr, visited))
+        })
+    }
+
+    pub fn has_final_attr(&self, class_name: &str, attr: &str) -> bool {
+        let mut visited = std::collections::HashSet::new();
+        self.has_final_attr_inner(class_name, attr, &mut visited)
+    }
+
+    fn has_final_attr_inner(
+        &self,
+        class_name: &str,
+        attr: &str,
+        visited: &mut std::collections::HashSet<String>,
+    ) -> bool {
+        if !visited.insert(class_name.to_string()) {
+            return false;
+        }
+        if self
+            .final_attrs
+            .get(class_name)
+            .is_some_and(|s| s.contains(attr))
+        {
+            return true;
+        }
+        self.class_parents.get(class_name).is_some_and(|ps| {
+            ps.iter()
+                .any(|p| self.has_final_attr_inner(p, attr, visited))
+        })
+    }
+
+    pub fn is_frozen_dataclass(&self, class_name: &str) -> bool {
+        let mut visited = std::collections::HashSet::new();
+        self.is_frozen_dataclass_inner(class_name, &mut visited)
+    }
+
+    fn is_frozen_dataclass_inner(
+        &self,
+        class_name: &str,
+        visited: &mut std::collections::HashSet<String>,
+    ) -> bool {
+        if !visited.insert(class_name.to_string()) {
+            return false;
+        }
+        if self
+            .dataclass_infos
+            .get(class_name)
+            .is_some_and(|i| i.frozen)
+        {
+            return true;
+        }
+        self.class_parents.get(class_name).is_some_and(|ps| {
+            ps.iter()
+                .any(|p| self.is_frozen_dataclass_inner(p, visited))
+        })
+    }
+
     fn lookup_class_attr_inner<'a, 'b>(
         &'a self,
         class_name: &'b str,
@@ -1381,44 +1895,83 @@ impl TypeEnv {
         class_name: &str,
         proto: &ProtocolShape,
     ) -> Option<String> {
+        let mut seen = std::collections::HashSet::new();
+        self.missing_protocol_member_inner(class_name, proto, &mut seen, 0)
+    }
+
+    fn missing_protocol_member_inner(
+        &self,
+        class_name: &str,
+        proto: &ProtocolShape,
+        seen: &mut std::collections::HashSet<(String, String)>,
+        depth: usize,
+    ) -> Option<String> {
+        if depth > 12 {
+            return None;
+        }
+        let key = (
+            format!("pcls:{class_name}"),
+            format!("proto:{}", proto.name),
+        );
+        if !seen.insert(key.clone()) {
+            return None;
+        }
+        let mut result = None;
         for (attr, exp_ty) in &proto.attrs {
             match self.lookup_class_attr(class_name, attr) {
-                Some(actual) if self.is_assignable(actual, exp_ty) => {}
+                Some(actual) if self.is_assignable_inner(actual, exp_ty, seen, depth + 1) => {}
                 Some(actual) => {
-                    return Some(format!(
+                    result = Some(format!(
                         "attribute '{attr}' has type '{actual}', expected '{exp_ty}'"
                     ));
+                    break;
                 }
-                None => return Some(format!("missing required attribute '{attr}: {exp_ty}'")),
+                None => {
+                    result = Some(format!("missing required attribute '{attr}: {exp_ty}'"));
+                    break;
+                }
             }
         }
-        for (mname, msig) in &proto.methods {
-            match self.lookup_class_method(class_name, mname) {
-                Some(actual) => {
-                    // Compare non-self params count & return type
-                    let exp_p: Vec<&ParamSig> =
-                        msig.params.iter().filter(|p| p.name != "self").collect();
-                    let act_p: Vec<&ParamSig> =
-                        actual.params.iter().filter(|p| p.name != "self").collect();
-                    if act_p.len() < exp_p.len() {
-                        return Some(format!(
-                            "method '{mname}' accepts {} arg(s), Protocol '{}' requires {}",
-                            act_p.len(),
-                            proto.name,
-                            exp_p.len()
-                        ));
+        if result.is_none() {
+            for (mname, msig) in &proto.methods {
+                match self.lookup_class_method(class_name, mname) {
+                    Some(actual) => {
+                        // Compare non-self params count & return type
+                        let exp_p: Vec<&ParamSig> =
+                            msig.params.iter().filter(|p| p.name != "self").collect();
+                        let act_p: Vec<&ParamSig> =
+                            actual.params.iter().filter(|p| p.name != "self").collect();
+                        if act_p.len() < exp_p.len() {
+                            result = Some(format!(
+                                "method '{mname}' accepts {} arg(s), Protocol '{}' requires {}",
+                                act_p.len(),
+                                proto.name,
+                                exp_p.len()
+                            ));
+                            break;
+                        }
+                        if !self.is_assignable_inner(
+                            &actual.return_type,
+                            &msig.return_type,
+                            seen,
+                            depth + 1,
+                        ) {
+                            result = Some(format!(
+                                "method '{mname}' returns '{}', expected '{}'",
+                                actual.return_type, msig.return_type
+                            ));
+                            break;
+                        }
                     }
-                    if !self.is_assignable(&actual.return_type, &msig.return_type) {
-                        return Some(format!(
-                            "method '{mname}' returns '{}', expected '{}'",
-                            actual.return_type, msig.return_type
-                        ));
+                    None => {
+                        result = Some(format!("missing required method '{mname}'"));
+                        break;
                     }
                 }
-                None => return Some(format!("missing required method '{mname}'")),
             }
         }
-        None
+        seen.remove(&key);
+        result
     }
 
     pub fn push_scope(&mut self) {

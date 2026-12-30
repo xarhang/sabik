@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-30
+
+### Added
+- **Full Bundled `python/typeshed/stdlib` (`assets/typeshed_stdlib.tar.gz`, `src/frontend/typeshed.rs`, `scripts/sync_typeshed.py`, `THIRD_PARTY_NOTICES.md`):** Embedded all **753 `.pyi` stdlib stub files** (`~500 KB` gzipped tar, deterministic build, Apache-2.0/MIT attribution) with lazy `OnceLock` decompression, shallow package-aware relative re-exports, `sys.version_info` (`(3, 13)`) / `sys.platform` / `TYPE_CHECKING` branch pruning, and non-destructive merge behind curated `stdlib_stubs.rs`.
+- **Official `python/typing` Conformance Harness (`scripts/conformance_bench.py`, `tests/phase14_typing_conformance.rs`):** Automated benchmark covering all 152 files (`1,133` required `# E`, `593` `assert_type()`). Improved conformance from **`227` (`18.5%`, `1` crash) → `356 / 1,133` (`31.4%`, `0` panics)** with zero regressions across all 30 Cargo suites.
+- **Type Engine Parity Upgrades (`src/frontend/types.rs`, `src/frontend/type_checker.rs`, `src/frontend/stubs.rs`):**
+  - **Strict `assert_type` / `reveal_type` / `assert_never`** (`TypeEnv::is_equivalent` treating `Any`/`Unknown` strictly and distinguishing `bool` vs `int`, `int` vs `float`, `Literal[1]` vs `int`).
+  - **Generics & Aliases:** `TypeVarDef` metadata (`bound`, `constraints`, `variance`, `default`, `ParamSpec`, `TypeVarTuple`), definition validation (name mismatch, single constraint, conflicting `bound`+constraints or `covariant`+`contravariant`, invalid default), generic class constructor inference (`Box(1) -> Box[int]`), generic base tracking (`class IntBox(Box[int])`), variance-aware generic assignability, generic `type Alias[T]` substitution, contravariant/covariant `Callable` & `Callable <-> Protocol.__call__`, and `TypeVar` bound lookup on binary ops.
+  - **Qualifiers & Structured Types:** Functional `TypedDict(...)` & `NamedTuple(...)`, `ReadOnly` mutation/`del`/`pop`/`clear` & `closed=True`/`extra_items` checks, `@dataclass(frozen, kw_only, init, order)` + `KW_ONLY` sentinel + `field(default/default_factory/init/kw_only/alias)` + ordering/frozen-inheritance checks, `@final` class/method, `Final` attr override/reassignment, `ClassVar` instance-write rejection (inheritance-aware), `@override` base verification, `Protocol` instantiation/`@runtime_checkable`/concrete-base checks, `NamedTuple` immutability & integer indexing, and `ABC`/`@abstractmethod` instantiation checks.
+  - **Overloads, Constructors, Enums, Tuples & Annotations:** `@overload` single/missing-impl checks (non-`.pyi`), `__init__` non-`None` return check, `Enum` subclassing non-empty `Enum`, multiple unbounded unpacks in `tuple[...]`, `TypeIs[T]` input compatibility, `Final`/`ClassVar`/`Required`/`NotRequired`/`ReadOnly` placement validation, and invalid `Literal`/`Optional`/`Callable`/runtime-literal annotation checks.
+  - **Native Buffer Interop:** Typed `array.array("q"|"l", ...)` as `i64_array` and `array.array("d"|"f", ...)` as `f64_array` while keeping dynamic/untyped `array.array` assignable for runtime buffer-bridge validation.
+
+### Fixed
+- **Recursive `Protocol` Stack Overflow (`SIGABRT`):** Threaded `(seen, depth)` coinductively through `TypeEnv::missing_protocol_member_inner` (`depth > 12`, cycle key `("pcls:{cname}", "proto:{proto.name}")`) and fixed depth-resetting recursion in `resolve_type_expr_d` (`depth <= 16`).
+
 ## [0.2.0] - 2026-12-30
 
 ### Security

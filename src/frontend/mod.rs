@@ -6,6 +6,7 @@ pub mod stdlib_stubs;
 pub mod stubs;
 pub mod type_checker;
 pub mod types;
+pub mod typeshed;
 
 use crate::diagnostics::Diagnostic;
 use crate::ir::analysis::{analyze_hir_regions, RegionAnalysis};

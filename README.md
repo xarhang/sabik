@@ -174,7 +174,7 @@ sabik test examples/valid.pys --fuzz
 
 ---
 
-## Current Limitations (`v0.2.0`)
+## Current Limitations (`v0.2.1`)
 
 - **Sandbox platform support:** Unprivileged syscall filtering (`Seccomp-BPF` + `Landlock`) is Linux-only (`x86_64` and `aarch64`). macOS applies tightened Seatbelt (`sandbox-exec`, blocks `$HOME` & non-Python exec) + `setrlimit` + RSS/timeout watchdog; Windows applies kernel AppContainer (with fallback if Python lacks ACLs) + Full Job Object (`PROCESS_MEMORY`/`JOB_MEMORY`/`ACTIVE_PROCESS=4`/`UI_RESTRICTIONS`/`KILL_ON_JOB_CLOSE`) + timeout watchdog.
 - **Package management:** `sabik add` delegates to `uv` or `python3 -m pip` inside `.venv` rather than implementing a separate dependency resolver.

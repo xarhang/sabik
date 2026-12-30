@@ -30,7 +30,7 @@
     "alternateName": "sabik",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "Linux, macOS, Windows",
-    "softwareVersion": "0.2.0",
+    "softwareVersion": "0.2.1",
     "license": "https://opensource.org/licenses/MIT",
     "url": "https://xarhang.github.io/sabik/",
     "codeRepository": "https://github.com/xarhang/sabik",
@@ -44,7 +44,7 @@
       <a class="brand" href="./">
         <img src="./assets/favicon.svg" alt="Sabik logo" width="28" height="28">
         <span>Sabik</span>
-        <span class="badge-ver">v0.2.0</span>
+        <span class="badge-ver">v0.2.1</span>
       </a>
       <div class="nav-right">
         <button id="mobile-menu-btn" class="btn-icon mobile-toggle" type="button" aria-label="Toggle navigation" aria-expanded="false">
@@ -71,7 +71,7 @@
         <div class="hero-anim">
           <div class="hero-pill">
             <span class="hero-dot" aria-hidden="true"></span>
-            <span>v0.2.0 · MIT License · Linux, macOS &amp; Windows</span>
+            <span>v0.2.1 · MIT License · Linux, macOS &amp; Windows</span>
           </div>
           <h1>
             Strict static typing and
@@ -598,14 +598,14 @@ extern "C" int64_t pys_native_sum_sq(int64_t n, PysTrapInfo* _pys_trap) {
       <div class="container">
         <div class="section-head reveal">
           <span class="eyebrow">Transparency</span>
-          <h2>Honest Scope &amp; Current Limitations (<code>v0.2.0</code>)</h2>
-          <p class="section-sub">Sabik is an early open-source release (<code>v0.2.0</code>). Knowing what it intentionally covers—and what it does not replace—helps pick the right tool:</p>
+          <h2>Honest Scope &amp; Current Limitations (<code>v0.2.1</code>)</h2>
+          <p class="section-sub">Sabik is an early open-source release (<code>v0.2.1</code>). Knowing what it intentionally covers—and what it does not replace—helps pick the right tool:</p>
         </div>
 
         <div class="scope-grid reveal">
           <article class="scope-card">
             <h3>Type checker vs. Pyright / Mypy</h3>
-            <p>Sabik checks single-file and multi-file projects with <code>interface</code>, <code>TypedDict(total=False)</code>/<code>Required</code>/<code>NotRequired</code>, <code>Literal</code>, <code>TypeVar</code>/<code>Generic</code>/<code>ParamSpec</code>/PEP 695, <code>@overload</code>, <code>Self</code>, <code>TypeGuard</code>/<code>TypeIs</code>, <code>Protocol</code>, <code>@dataclass</code>, narrowing, <code>async</code>/<code>await</code>, 31 bundled stdlib stubs, and PEP 561 <code>.venv</code> <code>-stubs</code>/<code>py.typed</code> resolution. Full external <code>typeshed</code> parity for massive legacy repositories remains out of scope.</p>
+            <p>Sabik checks single-file and multi-file projects with <strong>full bundled <code>python/typeshed/stdlib</code> (753 <code>.pyi</code> modules)</strong>, <code>interface</code>, <code>TypedDict</code> (<code>total=False</code>/<code>Required</code>/<code>NotRequired</code>/<code>ReadOnly</code>/<code>closed</code>), <code>Literal</code>, <code>TypeVar</code> bounds/constraints/variance/defaults, generic <code>type Alias[T]</code>, <code>ParamSpec</code>/PEP 695, <code>@overload</code>, <code>@final</code>/<code>Final</code>/<code>ClassVar</code>/<code>@override</code>, <code>@dataclass</code> options/<code>KW_ONLY</code>/<code>field()</code>, <code>NamedTuple</code>, <code>ABC</code>/<code>@abstractmethod</code>, <code>assert_type</code>/<code>reveal_type</code>/<code>assert_never</code>, <code>Self</code>, <code>TypeGuard</code>/<code>TypeIs</code>, <code>Protocol</code> (<code>@runtime_checkable</code>), narrowing, <code>async</code>/<code>await</code>, and PEP 561 <code>.venv</code> <code>-stubs</code>/<code>py.typed</code> resolution.</p>
           </article>
           <article class="scope-card">
             <h3>Cross-OS sandbox layers</h3>
@@ -622,7 +622,7 @@ extern "C" int64_t pys_native_sum_sq(int64_t n, PysTrapInfo* _pys_trap) {
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div>Sabik (<code>sabik</code>) v0.2.0 · MIT License</div>
+      <div>Sabik (<code>sabik</code>) v0.2.1 · MIT License</div>
       <div class="footer-links">
         <a href="./docs/">Docs</a>
         <a href="./llms.txt">llms.txt</a>

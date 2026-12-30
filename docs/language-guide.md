@@ -56,7 +56,7 @@ Strict checking rules:
 - Flow-sensitive union narrowing covers `if x is not None:` / `if x is None:`, `isinstance(x, T)`, `not`, `and`/`or` compound guards, `assert`, and `match`/`case` patterns (`Enum`/`Literal` exhaustiveness).
 - `Annotated[T, ...]` unwraps to `T`; `ClassVar[T]` and `InitVar[T]` unwrap cleanly; `@override` and `@dataclass_transform()` are recognized in strict mode.
 - `tuple[T, ...]` variadic homogeneous tuples, `TypeVarTuple`/`Unpack` (`*Ts`), strict `Callable[[A, B], R]` signature checks, and dict/list/tuple/starred unpacking checks are enforced statically.
-- **31 bundled stdlib stubs** (no external typeshed needed): `json`, `math`, `os`, `os.path`, `pathlib`, `re`, `time`, `datetime`, `hashlib`, `sys`, `collections`, `itertools`, `functools`, `asyncio`, `logging`, `csv`, `sqlite3`, `tempfile`, `shutil`, `io`, `uuid`, `decimal`, `base64`, `urllib.parse`, `urllib.request`, `http`, `http.client`, `subprocess`, `dataclasses`, `copy`, `random`.
+- **Full bundled `python/typeshed/stdlib` (`753` `.pyi` files, `~500 KB`)** + 31 curated fast-path stdlib stubs (no external typeshed needed).
 - Third-party `.venv`/`venv`/`PYTHONPATH` site-packages follow PEP 561 precedence (`<pkg>-stubs/*.pyi` → `.pyi` → `py.typed` `.py`) with an in-memory `(path, mtime)` cache and a 512 KB cap per file.
 - Advanced typing: `@overload` (functions, methods, cross-module imports), `Self`, `TypeGuard[T]` vs `TypeIs[T]`, `ParamSpec` / `Concatenate` / PEP 695 `def wrap[**P, R]`, and `TypedDict(total=False)` with `Required[T]` / `NotRequired[T]`.
 - `Literal[...]` restricts values to constants statically, validates at runtime (`E009`), and emits JSON Schema `"enum"` lists.

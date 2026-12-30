@@ -188,10 +188,25 @@ impl<'a> TypeChecker<'a> {
                 Stmt::ClassDef(cls) => self.register_class_or_interface(cls),
                 Stmt::TypeAlias(ta) => {
                     if let Expr::Name(n) = ta.name.as_ref() {
+                        let prev_tps = std::mem::take(&mut self.active_type_params);
+                        let mut params = Vec::new();
+                        if let Some(tp_clause) = &ta.type_params {
+                            for tp in &tp_clause.type_params {
+                                let pname = self.register_pep695_type_param(tp);
+                                if let Some(pn) = pname {
+                                    params.push(pn);
+                                }
+                            }
+                        }
                         let resolved = self.resolve_type_expr(&ta.value);
-                        self.env.type_aliases.insert(n.id.to_string(), resolved);
+                        self.active_type_params = prev_tps;
+                        let aname = n.id.to_string();
+                        if !params.is_empty() {
+                            self.env.type_alias_params.insert(aname.clone(), params);
+                        }
+                        self.env.type_aliases.insert(aname.clone(), resolved);
                         self.env.define(
-                            n.id.to_string(),
+                            aname,
                             VarBinding {
                                 ty: PysType::Any,
                                 is_explicit_annotation: true,
@@ -226,11 +241,12 @@ impl<'a> TypeChecker<'a> {
                             };
                             if matches!(helper_name, Some("TypeVar" | "ParamSpec" | "TypeVarTuple"))
                             {
-                                let tv = if helper_name == Some("ParamSpec") {
-                                    PysType::ParamSpec(lhs_name.id.to_string())
-                                } else {
-                                    PysType::TypeVar(lhs_name.id.to_string())
-                                };
+                                let tv = self.register_legacy_type_var(
+                                    lhs_name.id.as_str(),
+                                    helper_name.unwrap_or("TypeVar"),
+                                    call,
+                                    usize::from(call.range().start()),
+                                );
                                 self.env
                                     .type_aliases
                                     .insert(lhs_name.id.to_string(), tv.clone());
@@ -271,6 +287,144 @@ impl<'a> TypeChecker<'a> {
                                     nt_name,
                                     VarBinding {
                                         ty: PysType::Any,
+                                        is_explicit_annotation: true,
+                                        is_final: true,
+                                    },
+                                );
+                            } else if helper_name == Some("TypedDict")
+                                && call.arguments.args.len() == 2
+                            {
+                                let td_name = lhs_name.id.to_string();
+                                let total_false = call.arguments.keywords.iter().any(|kw| {
+                                    kw.arg.as_deref() == Some("total")
+                                        && matches!(&kw.value, Expr::BooleanLiteral(b) if !b.value)
+                                });
+                                let closed = call.arguments.keywords.iter().any(|kw| {
+                                    kw.arg.as_deref() == Some("closed")
+                                        && matches!(&kw.value, Expr::BooleanLiteral(b) if b.value)
+                                });
+                                let mut td_fields = Vec::new();
+                                if let Expr::Dict(d) = &call.arguments.args[1] {
+                                    for item in &d.items {
+                                        if let Some(Expr::StringLiteral(sl)) = &item.key {
+                                            let fty = self.resolve_type_expr(&item.value);
+                                            let is_readonly = matches!(
+                                                &item.value,
+                                                Expr::Subscript(sub) if matches!(sub.value.as_ref(), Expr::Name(wn) if wn.id.as_str() == "ReadOnly")
+                                            );
+                                            let (mut has_default, is_required) =
+                                                if let Expr::Subscript(sub) = &item.value {
+                                                    if let Expr::Name(wn) = sub.value.as_ref() {
+                                                        match wn.id.as_str() {
+                                                            "Required" => (false, true),
+                                                            "NotRequired" => (true, false),
+                                                            _ => (total_false, false),
+                                                        }
+                                                    } else {
+                                                        (total_false, false)
+                                                    }
+                                                } else {
+                                                    (total_false, false)
+                                                };
+                                            if total_false && is_required {
+                                                has_default = false;
+                                            }
+                                            td_fields.push(FieldSig {
+                                                name: sl.value.to_str().to_string(),
+                                                ty: fty,
+                                                has_default,
+                                                is_readonly,
+                                                is_required,
+                                                doc: None,
+                                            });
+                                        }
+                                    }
+                                }
+                                let shape = ObjectShape {
+                                    name: td_name.clone(),
+                                    is_inline: false,
+                                    fields: td_fields,
+                                };
+                                self.env.typed_dict_meta.insert(
+                                    td_name.clone(),
+                                    crate::frontend::types::TypedDictMeta {
+                                        total: !total_false,
+                                        closed,
+                                        extra_items: None,
+                                    },
+                                );
+                                self.env.interfaces.insert(td_name.clone(), shape.clone());
+                                self.env.define(
+                                    td_name,
+                                    VarBinding {
+                                        ty: PysType::Object(shape),
+                                        is_explicit_annotation: true,
+                                        is_final: true,
+                                    },
+                                );
+                            } else if helper_name == Some("NamedTuple")
+                                && call.arguments.args.len() == 2
+                            {
+                                let nt_name = lhs_name.id.to_string();
+                                let mut nt_fields = Vec::new();
+                                let mut attrs = BTreeMap::new();
+                                if let Expr::List(l) = &call.arguments.args[1] {
+                                    for elt in &l.elts {
+                                        if let Expr::Tuple(pair) = elt {
+                                            if pair.elts.len() == 2 {
+                                                if let Expr::StringLiteral(sl) = &pair.elts[0] {
+                                                    let fname = sl.value.to_str().to_string();
+                                                    let fty = self.resolve_type_expr(&pair.elts[1]);
+                                                    attrs.insert(fname.clone(), fty.clone());
+                                                    nt_fields.push(FieldSig {
+                                                        name: fname,
+                                                        ty: fty,
+                                                        has_default: false,
+                                                        is_readonly: true,
+                                                        is_required: true,
+                                                        doc: None,
+                                                    });
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                let shape = ObjectShape {
+                                    name: nt_name.clone(),
+                                    is_inline: false,
+                                    fields: nt_fields.clone(),
+                                };
+                                self.env.named_tuples.insert(nt_name.clone(), shape);
+                                self.env.classes.insert(nt_name.clone(), attrs);
+                                self.env.class_parents.insert(
+                                    nt_name.clone(),
+                                    vec!["NamedTuple".to_string(), "tuple".to_string()],
+                                );
+                                self.env.functions.insert(
+                                    nt_name.clone(),
+                                    FunctionSig {
+                                        name: nt_name.clone(),
+                                        params: nt_fields
+                                            .into_iter()
+                                            .map(|f| ParamSig {
+                                                name: f.name,
+                                                ty: f.ty,
+                                                has_default: f.has_default,
+                                                is_kwonly: false,
+                                            })
+                                            .collect(),
+                                        return_type: PysType::Class(nt_name.clone()),
+                                        is_variadic: false,
+                                        has_kwargs: false,
+                                        vararg_ty: None,
+                                        kwarg_ty: None,
+                                        method_kind: MethodKind::Instance,
+                                    },
+                                );
+                                self.env.define(
+                                    nt_name.clone(),
+                                    VarBinding {
+                                        ty: PysType::Class(nt_name),
                                         is_explicit_annotation: true,
                                         is_final: true,
                                     },
@@ -339,9 +493,59 @@ impl<'a> TypeChecker<'a> {
             }
         }
 
+        let mut overloaded_impls = std::collections::HashSet::new();
         for stmt in &module.body {
             if let Stmt::FunctionDef(f) = stmt {
+                if !is_overload_decorated(&f.decorator_list) {
+                    overloaded_impls.insert(f.name.to_string());
+                }
                 self.register_function_sig(f);
+            }
+        }
+        // Validate top-level @overload consistency in non-.pyi files
+        if self.strict_mode && !self.file.ends_with(".pyi") {
+            for (ov_name, ovs) in &self.env.overloads {
+                // Only check overloads defined in this module (skip imported ones)
+                let is_local = module.body.iter().any(|s| {
+                    matches!(s, Stmt::FunctionDef(f) if f.name.as_str() == ov_name && is_overload_decorated(&f.decorator_list))
+                });
+                if !is_local {
+                    continue;
+                }
+                let def_pos = module
+                    .body
+                    .iter()
+                    .find_map(|s| match s {
+                        Stmt::FunctionDef(f)
+                            if f.name.as_str() == ov_name
+                                && is_overload_decorated(&f.decorator_list) =>
+                        {
+                            Some(
+                                self.sm
+                                    .byte_to_pos(self.source, usize::from(f.range().start())),
+                            )
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or(crate::source_map::SourcePos { line: 1, column: 1 });
+                if ovs.len() < 2 {
+                    self.diags.push(Diagnostic::error(
+                        def_pos.line,
+                        def_pos.column,
+                        ErrorCode::E001,
+                        format!("Function '{ov_name}' has only one @overload definition; at least two are required"),
+                        None,
+                    ));
+                }
+                if !overloaded_impls.contains(ov_name) {
+                    self.diags.push(Diagnostic::error(
+                        def_pos.line,
+                        def_pos.column,
+                        ErrorCode::E001,
+                        format!("Overloaded function '{ov_name}' is missing a non-@overload implementation"),
+                        None,
+                    ));
+                }
             }
         }
         // Pre-define module-level globals (constants, singletons) so functions/methods defined above them never emit false E005
@@ -1123,11 +1327,68 @@ impl<'a> TypeChecker<'a> {
         });
         let is_dataclass = cls.decorator_list.iter().any(|d| match &d.expression {
             Expr::Name(n) => n.id.as_str() == "dataclass",
-            Expr::Call(call) => {
-                matches!(call.func.as_ref(), Expr::Name(n) if n.id.as_str() == "dataclass")
-            }
+            Expr::Attribute(a) => a.attr.as_str() == "dataclass",
+            Expr::Call(call) => match call.func.as_ref() {
+                Expr::Name(n) => n.id.as_str() == "dataclass",
+                Expr::Attribute(a) => a.attr.as_str() == "dataclass",
+                _ => false,
+            },
             _ => false,
         });
+        let is_named_tuple = cls.arguments.as_ref().is_some_and(|args| {
+            args.args
+                .iter()
+                .any(|a| base_head_name(a) == Some("NamedTuple"))
+        });
+        let is_final_class = cls.decorator_list.iter().any(|d| match &d.expression {
+            Expr::Name(n) => n.id.as_str() == "final",
+            Expr::Attribute(a) => a.attr.as_str() == "final",
+            _ => false,
+        });
+        let is_runtime_checkable = cls.decorator_list.iter().any(|d| match &d.expression {
+            Expr::Name(n) => n.id.as_str() == "runtime_checkable",
+            Expr::Attribute(a) => a.attr.as_str() == "runtime_checkable",
+            _ => false,
+        });
+        // Extract @dataclass(...) options
+        let mut dc_frozen = false;
+        let mut dc_kw_only = false;
+        let mut dc_init = true;
+        let mut dc_order = false;
+        if is_dataclass {
+            for d in &cls.decorator_list {
+                if let Expr::Call(call) = &d.expression {
+                    let is_dc_call = match call.func.as_ref() {
+                        Expr::Name(n) => n.id.as_str() == "dataclass",
+                        Expr::Attribute(a) => a.attr.as_str() == "dataclass",
+                        _ => false,
+                    };
+                    if is_dc_call {
+                        for kw in &call.arguments.keywords {
+                            match kw.arg.as_deref() {
+                                Some("frozen") => {
+                                    dc_frozen =
+                                        matches!(&kw.value, Expr::BooleanLiteral(b) if b.value);
+                                }
+                                Some("kw_only") => {
+                                    dc_kw_only =
+                                        matches!(&kw.value, Expr::BooleanLiteral(b) if b.value);
+                                }
+                                Some("init") => {
+                                    dc_init =
+                                        !matches!(&kw.value, Expr::BooleanLiteral(b) if !b.value);
+                                }
+                                Some("order") => {
+                                    dc_order =
+                                        matches!(&kw.value, Expr::BooleanLiteral(b) if b.value);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         let mut fields = Vec::new();
         let mut parents = Vec::new();
@@ -1174,15 +1435,7 @@ impl<'a> TypeChecker<'a> {
         let prev_tps = std::mem::take(&mut self.active_type_params);
         if let Some(tp_clause) = &cls.type_params {
             for tp in &tp_clause.type_params {
-                match tp {
-                    ruff_python_ast::TypeParam::TypeVar(tv) => {
-                        self.active_type_params.push(tv.name.to_string());
-                    }
-                    ruff_python_ast::TypeParam::ParamSpec(ps) => {
-                        self.active_type_params.push(ps.name.to_string());
-                    }
-                    _ => {}
-                }
+                let _ = self.register_pep695_type_param(tp);
             }
         }
         if let Some(args) = &cls.arguments {
@@ -1241,29 +1494,298 @@ impl<'a> TypeChecker<'a> {
                         && matches!(&kw.value, Expr::BooleanLiteral(b) if !b.value)
                 })
             });
+        let td_closed = is_typed_dict
+            && cls.arguments.as_ref().is_some_and(|args| {
+                args.keywords.iter().any(|kw| {
+                    kw.arg.as_ref().is_some_and(|a| a.as_str() == "closed")
+                        && matches!(&kw.value, Expr::BooleanLiteral(b) if b.value)
+                })
+            });
+        let td_extra_items = if is_typed_dict {
+            cls.arguments.as_ref().and_then(|args| {
+                args.keywords.iter().find_map(|kw| {
+                    if kw.arg.as_deref() == Some("extra_items") {
+                        Some(self.resolve_type_expr(&kw.value))
+                    } else {
+                        None
+                    }
+                })
+            })
+        } else {
+            None
+        };
+        // Check @final class subclassing, Protocol base validity, TypedDict base validity, dataclass frozen mismatch
+        if self.strict_mode {
+            let cls_pos = self
+                .sm
+                .byte_to_pos(self.source, usize::from(cls.range().start()));
+            for p in &parents {
+                if self.env.final_classes.contains(p) {
+                    self.diags.push(Diagnostic::error(
+                        cls_pos.line,
+                        cls_pos.column,
+                        ErrorCode::E001,
+                        format!("Cannot subclass @final class '{p}'"),
+                        None,
+                    ));
+                }
+                if self.env.enums.contains_key(p) {
+                    let has_members = self.env.classes.get(p).is_some_and(|a| a.len() > 2);
+                    if has_members {
+                        self.diags.push(Diagnostic::error(
+                            cls_pos.line,
+                            cls_pos.column,
+                            ErrorCode::E001,
+                            format!("Cannot subclass Enum '{p}' because it has members"),
+                            None,
+                        ));
+                    }
+                }
+                if is_protocol
+                    && p != "Generic"
+                    && p != "Protocol"
+                    && p != "object"
+                    && !self.env.protocols.contains_key(p)
+                    && self.env.classes.contains_key(p)
+                {
+                    self.diags.push(Diagnostic::error(
+                        cls_pos.line,
+                        cls_pos.column,
+                        ErrorCode::E001,
+                        format!(
+                            "Protocol '{cname_tmp}' cannot inherit from non-Protocol class '{p}'"
+                        ),
+                        None,
+                    ));
+                }
+                if is_typed_dict
+                    && p != "Generic"
+                    && p != "TypedDict"
+                    && !self.env.interfaces.contains_key(p)
+                    && self.env.classes.contains_key(p)
+                {
+                    self.diags.push(Diagnostic::error(
+                        cls_pos.line,
+                        cls_pos.column,
+                        ErrorCode::E001,
+                        format!(
+                            "TypedDict '{cname_tmp}' cannot inherit from non-TypedDict class '{p}'"
+                        ),
+                        None,
+                    ));
+                }
+                if is_dataclass {
+                    if let Some(pinfo) = self.env.dataclass_infos.get(p) {
+                        if pinfo.frozen != dc_frozen {
+                            self.diags.push(Diagnostic::error(
+                                cls_pos.line,
+                                cls_pos.column,
+                                ErrorCode::E001,
+                                format!(
+                                    "Cannot inherit {} dataclass '{cname_tmp}' from {} dataclass '{p}'",
+                                    if dc_frozen { "frozen" } else { "non-frozen" },
+                                    if pinfo.frozen { "frozen" } else { "non-frozen" }
+                                ),
+                                None,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        let mut dc_fields: Vec<crate::frontend::types::DataclassField> = Vec::new();
+        let mut seen_kw_only_sentinel = false;
+        let mut seen_pos_default = false;
+        let mut readonly_attrs = std::collections::BTreeSet::new();
+        let mut cls_final_attrs = std::collections::HashSet::new();
+        let mut cls_class_vars = std::collections::HashSet::new();
+        let mut cls_abstract_methods = std::collections::HashSet::new();
+        // Inherit abstract methods from parent classes
+        for p in &parents {
+            if let Some(pabs) = self.env.abstract_methods.get(p) {
+                cls_abstract_methods.extend(pabs.iter().cloned());
+            }
+        }
         for stmt in &cls.body {
             match stmt {
                 Stmt::AnnAssign(aa) => {
                     if let Expr::Name(n) = aa.target.as_ref() {
+                        let fname = n.id.to_string();
+                        let is_kw_only_sentinel = matches!(
+                            aa.annotation.as_ref(),
+                            Expr::Name(an) if an.id.as_str() == "KW_ONLY"
+                        ) || matches!(
+                            aa.annotation.as_ref(),
+                            Expr::Attribute(at) if at.attr.as_str() == "KW_ONLY"
+                        );
+                        if is_dataclass && is_kw_only_sentinel {
+                            seen_kw_only_sentinel = true;
+                            continue;
+                        }
+                        let is_classvar = matches!(
+                            aa.annotation.as_ref(),
+                            Expr::Subscript(sub) if matches!(sub.value.as_ref(), Expr::Name(wn) if wn.id.as_str() == "ClassVar")
+                        ) || matches!(
+                            aa.annotation.as_ref(),
+                            Expr::Name(an) if an.id.as_str() == "ClassVar"
+                        );
+                        let is_initvar = matches!(
+                            aa.annotation.as_ref(),
+                            Expr::Subscript(sub) if matches!(sub.value.as_ref(), Expr::Name(wn) if wn.id.as_str() == "InitVar")
+                        );
+                        let is_final_field = is_final_type_expr(&aa.annotation);
+                        if is_classvar {
+                            cls_class_vars.insert(fname.clone());
+                        }
+                        if is_final_field {
+                            cls_final_attrs.insert(fname.clone());
+                        }
+                        if self.strict_mode {
+                            for p in &parents {
+                                if self
+                                    .env
+                                    .final_attrs
+                                    .get(p)
+                                    .is_some_and(|fa| fa.contains(&fname))
+                                {
+                                    let fpos = self
+                                        .sm
+                                        .byte_to_pos(self.source, usize::from(aa.range().start()));
+                                    self.diags.push(Diagnostic::error(
+                                        fpos.line,
+                                        fpos.column,
+                                        ErrorCode::E001,
+                                        format!("Cannot override Final attribute '{fname}' from class '{p}'"),
+                                        None,
+                                    ));
+                                }
+                            }
+                        }
                         let ty = self.resolve_type_expr(&aa.annotation);
                         let doc = self.extract_trailing_comment(usize::from(aa.range().end()));
                         let mut has_default = aa.value.is_some() || td_total_false;
+                        let mut is_readonly = false;
+                        let mut is_required = false;
                         if let Expr::Subscript(sub) = aa.annotation.as_ref() {
                             if let Expr::Name(wn) = sub.value.as_ref() {
                                 match wn.id.as_str() {
-                                    "Required" => has_default = aa.value.is_some(),
+                                    "Required" => {
+                                        has_default = aa.value.is_some();
+                                        is_required = true;
+                                    }
                                     "NotRequired" => has_default = true,
+                                    "ReadOnly" => is_readonly = true,
                                     _ => {}
                                 }
                             }
                         }
+                        // Parse dataclass `field(...)` options
+                        let mut f_init = true;
+                        let mut f_kw_only = dc_kw_only || seen_kw_only_sentinel;
+                        let mut f_alias = None;
+                        if is_dataclass {
+                            if let Some(Expr::Call(fc)) = aa.value.as_deref() {
+                                let is_dc_field = match fc.func.as_ref() {
+                                    Expr::Name(fn_) => fn_.id.as_str() == "field",
+                                    Expr::Attribute(at) => at.attr.as_str() == "field",
+                                    _ => false,
+                                };
+                                if is_dc_field {
+                                    let mut has_def = false;
+                                    let mut has_factory = false;
+                                    for kw in &fc.arguments.keywords {
+                                        match kw.arg.as_deref() {
+                                            Some("default") => {
+                                                has_def = true;
+                                                has_default = true;
+                                            }
+                                            Some("default_factory") => {
+                                                has_factory = true;
+                                                has_default = true;
+                                            }
+                                            Some("init") => {
+                                                f_init = !matches!(&kw.value, Expr::BooleanLiteral(b) if !b.value);
+                                            }
+                                            Some("kw_only") => {
+                                                f_kw_only = matches!(&kw.value, Expr::BooleanLiteral(b) if b.value);
+                                            }
+                                            Some("alias") => {
+                                                if let Expr::StringLiteral(sl) = &kw.value {
+                                                    f_alias = Some(sl.value.to_str().to_string());
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                    if has_def && has_factory && self.strict_mode {
+                                        let fpos = self.sm.byte_to_pos(
+                                            self.source,
+                                            usize::from(fc.range().start()),
+                                        );
+                                        self.diags.push(Diagnostic::error(
+                                            fpos.line,
+                                            fpos.column,
+                                            ErrorCode::E001,
+                                            format!("Dataclass field '{fname}' cannot specify both 'default' and 'default_factory'"),
+                                            None,
+                                        ));
+                                    }
+                                }
+                            }
+                            if !is_classvar && !is_initvar && f_init && !f_kw_only {
+                                if has_default {
+                                    seen_pos_default = true;
+                                } else if seen_pos_default && self.strict_mode {
+                                    let fpos = self
+                                        .sm
+                                        .byte_to_pos(self.source, usize::from(aa.range().start()));
+                                    self.diags.push(Diagnostic::error(
+                                        fpos.line,
+                                        fpos.column,
+                                        ErrorCode::E001,
+                                        format!("Non-default dataclass field '{fname}' cannot follow a field with a default"),
+                                        None,
+                                    ));
+                                }
+                            }
+                            if !is_classvar {
+                                dc_fields.push(crate::frontend::types::DataclassField {
+                                    name: fname.clone(),
+                                    ty: ty.clone(),
+                                    has_default,
+                                    init: f_init,
+                                    kw_only: f_kw_only,
+                                    alias: f_alias,
+                                    is_classvar,
+                                    is_initvar,
+                                });
+                            }
+                        }
+                        if is_named_tuple && self.strict_mode {
+                            if has_default {
+                                seen_pos_default = true;
+                            } else if seen_pos_default {
+                                let fpos = self
+                                    .sm
+                                    .byte_to_pos(self.source, usize::from(aa.range().start()));
+                                self.diags.push(Diagnostic::error(
+                                    fpos.line,
+                                    fpos.column,
+                                    ErrorCode::E001,
+                                    format!("Non-default NamedTuple field '{fname}' cannot follow a field with a default"),
+                                    None,
+                                ));
+                            }
+                        }
                         fields.push(FieldSig {
-                            name: n.id.to_string(),
+                            name: fname.clone(),
                             ty: ty.clone(),
                             has_default,
+                            is_readonly: is_readonly || is_named_tuple,
+                            is_required,
                             doc,
                         });
-                        class_attrs.insert(n.id.to_string(), ty);
+                        class_attrs.insert(fname, ty);
                     }
                 }
                 Stmt::Assign(a) if enum_base.is_some() => {
@@ -1275,13 +1797,71 @@ impl<'a> TypeChecker<'a> {
                 }
                 Stmt::FunctionDef(m) => {
                     let mut method_kind = MethodKind::Instance;
+                    let mut m_is_final = false;
+                    let mut m_is_override = false;
+                    let mut m_is_abstract = false;
                     for dec in &m.decorator_list {
-                        if let Expr::Name(n) = &dec.expression {
-                            match n.id.as_str() {
-                                "property" => method_kind = MethodKind::Property,
-                                "classmethod" => method_kind = MethodKind::ClassMethod,
-                                "staticmethod" => method_kind = MethodKind::StaticMethod,
-                                _ => {}
+                        let dname = match &dec.expression {
+                            Expr::Name(n) => Some(n.id.as_str()),
+                            Expr::Attribute(a) => Some(a.attr.as_str()),
+                            _ => None,
+                        };
+                        match dname {
+                            Some("property") => method_kind = MethodKind::Property,
+                            Some("classmethod") => method_kind = MethodKind::ClassMethod,
+                            Some("staticmethod") => method_kind = MethodKind::StaticMethod,
+                            Some("final") => m_is_final = true,
+                            Some("override") => m_is_override = true,
+                            Some("abstractmethod") => m_is_abstract = true,
+                            _ => {}
+                        }
+                    }
+                    let mname_str = m.name.to_string();
+                    if m_is_final {
+                        self.env
+                            .final_methods
+                            .insert((cname_tmp.clone(), mname_str.clone()));
+                    }
+                    if m_is_abstract {
+                        cls_abstract_methods.insert(mname_str.clone());
+                    } else {
+                        cls_abstract_methods.remove(&mname_str);
+                    }
+                    if method_kind == MethodKind::Property {
+                        readonly_attrs.insert(mname_str.clone());
+                    }
+                    if self.strict_mode {
+                        let mpos = self
+                            .sm
+                            .byte_to_pos(self.source, usize::from(m.range().start()));
+                        for p in &parents {
+                            if self
+                                .env
+                                .final_methods
+                                .contains(&(p.clone(), mname_str.clone()))
+                            {
+                                self.diags.push(Diagnostic::error(
+                                    mpos.line,
+                                    mpos.column,
+                                    ErrorCode::E001,
+                                    format!("Cannot override @final method '{mname_str}' from class '{p}'"),
+                                    None,
+                                ));
+                            }
+                        }
+                        if m_is_override {
+                            let found_in_base = parents.iter().any(|p| {
+                                self.env.lookup_class_method(p, &mname_str).is_some()
+                                    || self.env.lookup_class_attr(p, &mname_str).is_some()
+                            });
+                            if !found_in_base {
+                                self.diags.push(Diagnostic::error(
+                                    mpos.line,
+                                    mpos.column,
+                                    ErrorCode::E001,
+                                    format!("Method '{mname_str}' is marked @override but no base class defines it"),
+                                    None,
+                                ));
                             }
                         }
                     }
@@ -1355,6 +1935,20 @@ impl<'a> TypeChecker<'a> {
                         class_attrs.insert(m.name.to_string(), prop_ty);
                     }
                     if m.name.as_str() == "__init__" {
+                        if self.strict_mode
+                            && !matches!(m_ret, PysType::NoneType | PysType::Unknown | PysType::Any)
+                        {
+                            let rpos = self
+                                .sm
+                                .byte_to_pos(self.source, usize::from(m.range().start()));
+                            self.diags.push(Diagnostic::error(
+                                rpos.line,
+                                rpos.column,
+                                ErrorCode::E001,
+                                format!("'__init__' must return 'None', got '{m_ret}'"),
+                                None,
+                            ));
+                        }
                         let param_tys: std::collections::HashMap<String, PysType> = m_params
                             .iter()
                             .filter(|p| p.name != "self")
@@ -1393,12 +1987,63 @@ impl<'a> TypeChecker<'a> {
         if !cls_tps.is_empty() {
             self.env.class_type_params.insert(name.clone(), cls_tps);
         }
+        // Record generic base instantiations (e.g. `class IntBox(Box[int])`)
+        if let Some(args) = &cls.arguments {
+            let mut gen_bases = Vec::new();
+            for base in &args.args {
+                if let Expr::Subscript(sub) = base {
+                    let head = match sub.value.as_ref() {
+                        Expr::Name(bn) => Some(bn.id.as_str()),
+                        Expr::Attribute(a) => Some(a.attr.as_str()),
+                        _ => None,
+                    };
+                    if let Some(bname) = head {
+                        if !matches!(bname, "Generic" | "Protocol") {
+                            let bargs: Vec<PysType> = match sub.slice.as_ref() {
+                                Expr::Tuple(t) => {
+                                    t.elts.iter().map(|e| self.resolve_type_expr(e)).collect()
+                                }
+                                single => vec![self.resolve_type_expr(single)],
+                            };
+                            gen_bases.push((bname.to_string(), bargs));
+                        }
+                    }
+                }
+            }
+            if !gen_bases.is_empty() {
+                self.env.class_generic_bases.insert(name.clone(), gen_bases);
+            }
+        }
+        if is_final_class {
+            self.env.final_classes.insert(name.clone());
+        }
+        if !cls_final_attrs.is_empty() {
+            self.env.final_attrs.insert(name.clone(), cls_final_attrs);
+        }
+        if !cls_class_vars.is_empty() {
+            self.env.class_vars.insert(name.clone(), cls_class_vars);
+        }
+        if !cls_abstract_methods.is_empty() {
+            self.env
+                .abstract_methods
+                .insert(name.clone(), cls_abstract_methods);
+        }
         if is_interface || is_typed_dict {
             let shape = ObjectShape {
                 name: name.clone(),
                 is_inline: false,
                 fields,
             };
+            if is_typed_dict {
+                self.env.typed_dict_meta.insert(
+                    name.clone(),
+                    crate::frontend::types::TypedDictMeta {
+                        total: !td_total_false,
+                        closed: td_closed,
+                        extra_items: td_extra_items,
+                    },
+                );
+            }
             self.env.interfaces.insert(name.clone(), shape.clone());
             self.env.define(
                 name.clone(),
@@ -1424,6 +2069,8 @@ impl<'a> TypeChecker<'a> {
                 name: name.clone(),
                 methods: class_methods,
                 attrs: class_attrs,
+                is_runtime_checkable,
+                readonly_attrs,
             };
             self.env.protocols.insert(name.clone(), proto.clone());
             self.env.define(
@@ -1435,6 +2082,37 @@ impl<'a> TypeChecker<'a> {
                 },
             );
         } else {
+            if is_named_tuple {
+                let shape = ObjectShape {
+                    name: name.clone(),
+                    is_inline: false,
+                    fields: fields.clone(),
+                };
+                self.env.named_tuples.insert(name.clone(), shape);
+                if !class_methods.contains_key("__init__") {
+                    self.env.functions.insert(
+                        name.clone(),
+                        FunctionSig {
+                            name: name.clone(),
+                            params: fields
+                                .iter()
+                                .map(|f| ParamSig {
+                                    name: f.name.clone(),
+                                    ty: f.ty.clone(),
+                                    has_default: f.has_default,
+                                    is_kwonly: false,
+                                })
+                                .collect(),
+                            return_type: PysType::Class(name.clone()),
+                            is_variadic: false,
+                            has_kwargs: false,
+                            vararg_ty: None,
+                            kwarg_ty: None,
+                            method_kind: MethodKind::Instance,
+                        },
+                    );
+                }
+            }
             if is_dataclass {
                 let shape = ObjectShape {
                     name: name.clone(),
@@ -1442,19 +2120,30 @@ impl<'a> TypeChecker<'a> {
                     fields: fields.clone(),
                 };
                 self.env.dataclasses.insert(name.clone(), shape);
-                // Only synthesize constructor if user didn't define custom `__init__`
-                if !class_methods.contains_key("__init__") {
+                self.env.dataclass_infos.insert(
+                    name.clone(),
+                    crate::frontend::types::DataclassInfo {
+                        frozen: dc_frozen,
+                        kw_only: dc_kw_only,
+                        init: dc_init,
+                        order: dc_order,
+                        fields: dc_fields.clone(),
+                    },
+                );
+                // Only synthesize constructor if user didn't define custom `__init__` and `init=True`
+                if dc_init && !class_methods.contains_key("__init__") {
                     self.env.functions.insert(
                         name.clone(),
                         FunctionSig {
                             name: name.clone(),
-                            params: fields
+                            params: dc_fields
                                 .into_iter()
+                                .filter(|f| f.init)
                                 .map(|f| ParamSig {
-                                    name: f.name,
+                                    name: f.alias.unwrap_or(f.name),
                                     ty: f.ty,
                                     has_default: f.has_default,
-                                    is_kwonly: false,
+                                    is_kwonly: f.kw_only,
                                 })
                                 .collect(),
                             return_type: PysType::Class(name.clone()),
@@ -1738,15 +2427,7 @@ impl<'a> TypeChecker<'a> {
         let prev_tps = std::mem::take(&mut self.active_type_params);
         if let Some(tp_clause) = &f.type_params {
             for tp in &tp_clause.type_params {
-                match tp {
-                    ruff_python_ast::TypeParam::TypeVar(tv) => {
-                        self.active_type_params.push(tv.name.to_string());
-                    }
-                    ruff_python_ast::TypeParam::ParamSpec(ps) => {
-                        self.active_type_params.push(ps.name.to_string());
-                    }
-                    _ => {}
-                }
+                let _ = self.register_pep695_type_param(tp);
             }
         }
         let mut params = Vec::new();
@@ -1760,6 +2441,34 @@ impl<'a> TypeChecker<'a> {
             .enumerate()
         {
             let pname = p.parameter.name.to_string();
+            if self.strict_mode {
+                if let Some(ann) = &p.parameter.annotation {
+                    let bad_qual = match ann.as_ref() {
+                        Expr::Name(n) if matches!(n.id.as_str(), "Final" | "ClassVar") => {
+                            Some(n.id.as_str())
+                        }
+                        Expr::Subscript(sub) => match sub.value.as_ref() {
+                            Expr::Name(n) if matches!(n.id.as_str(), "Final" | "ClassVar") => {
+                                Some(n.id.as_str())
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(q) = bad_qual {
+                        let pos = self
+                            .sm
+                            .byte_to_pos(self.source, usize::from(ann.range().start()));
+                        self.diags.push(Diagnostic::error(
+                            pos.line,
+                            pos.column,
+                            ErrorCode::E001,
+                            format!("{q} is not allowed in function parameter annotation"),
+                            None,
+                        ));
+                    }
+                }
+            }
             let ty = if let Some(ann) = &p.parameter.annotation {
                 self.resolve_type_expr(ann)
             } else {
@@ -1801,7 +2510,56 @@ impl<'a> TypeChecker<'a> {
         }
 
         let return_type = if let Some(ret) = &f.returns {
+            if self.strict_mode {
+                let bad_qual = match ret.as_ref() {
+                    Expr::Name(n) if matches!(n.id.as_str(), "Final" | "ClassVar") => {
+                        Some(n.id.as_str())
+                    }
+                    Expr::Subscript(sub) => match sub.value.as_ref() {
+                        Expr::Name(n) if matches!(n.id.as_str(), "Final" | "ClassVar") => {
+                            Some(n.id.as_str())
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(q) = bad_qual {
+                    let pos = self
+                        .sm
+                        .byte_to_pos(self.source, usize::from(ret.range().start()));
+                    self.diags.push(Diagnostic::error(
+                        pos.line,
+                        pos.column,
+                        ErrorCode::E001,
+                        format!("{q} is not allowed in function return annotation"),
+                        None,
+                    ));
+                }
+            }
             let resolved = self.resolve_type_expr(ret);
+            if self.strict_mode {
+                if let PysType::TypeIs(ref inner) = resolved {
+                    if let Some(first_p) = params.first() {
+                        if !self.env.is_assignable(inner, &first_p.ty)
+                            && !matches!(first_p.ty, PysType::Any | PysType::Unknown)
+                        {
+                            let pos = self
+                                .sm
+                                .byte_to_pos(self.source, usize::from(ret.range().start()));
+                            self.diags.push(Diagnostic::error(
+                                pos.line,
+                                pos.column,
+                                ErrorCode::E001,
+                                format!(
+                                    "TypeIs[{inner}] is not assignable to input parameter type '{}'",
+                                    first_p.ty
+                                ),
+                                None,
+                            ));
+                        }
+                    }
+                }
+            }
             if f.is_async && !matches!(resolved, PysType::AsyncIterable(_)) {
                 PysType::Awaitable(Box::new(resolved))
             } else {
@@ -2590,6 +3348,42 @@ impl<'a> TypeChecker<'a> {
                 let is_bare_final =
                     matches!(aa.annotation.as_ref(), Expr::Name(n) if n.id.as_str() == "Final");
                 let is_final_ann = is_final_type_expr(&aa.annotation);
+                if self.strict_mode {
+                    let bad_qual = match aa.annotation.as_ref() {
+                        Expr::Name(n)
+                            if matches!(
+                                n.id.as_str(),
+                                "ClassVar" | "Required" | "NotRequired" | "ReadOnly"
+                            ) =>
+                        {
+                            Some(n.id.as_str())
+                        }
+                        Expr::Subscript(sub) => match sub.value.as_ref() {
+                            Expr::Name(n)
+                                if matches!(
+                                    n.id.as_str(),
+                                    "ClassVar" | "Required" | "NotRequired" | "ReadOnly"
+                                ) =>
+                            {
+                                Some(n.id.as_str())
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(q) = bad_qual {
+                        let pos = self
+                            .sm
+                            .byte_to_pos(self.source, usize::from(aa.annotation.range().start()));
+                        self.diags.push(Diagnostic::error(
+                            pos.line,
+                            pos.column,
+                            ErrorCode::E001,
+                            format!("{q} is not allowed in this variable annotation"),
+                            None,
+                        ));
+                    }
+                }
                 let declared = if is_bare_final {
                     if let Some(val) = &aa.value {
                         self.infer_expr(val, None)
@@ -3256,6 +4050,49 @@ impl<'a> TypeChecker<'a> {
                     self.infer_expr(exc, None);
                 }
             }
+            Stmt::Delete(del) => {
+                for target in &del.targets {
+                    if let Expr::Subscript(s) = target {
+                        let obj_ty = self.infer_expr(&s.value, None);
+                        if self.strict_mode {
+                            if let (PysType::Object(shape), Expr::StringLiteral(sl)) =
+                                (&obj_ty, s.slice.as_ref())
+                            {
+                                let key = sl.value.to_str();
+                                if let Some(f) = shape.get_field(key) {
+                                    if f.is_readonly {
+                                        let pos = self.sm.byte_to_pos(
+                                            self.source,
+                                            usize::from(s.range().start()),
+                                        );
+                                        self.diags.push(Diagnostic::error(
+                                            pos.line,
+                                            pos.column,
+                                            ErrorCode::E002,
+                                            format!("Cannot delete ReadOnly TypedDict key '{key}' on '{}'", shape.name),
+                                            None,
+                                        ));
+                                    } else if !f.has_default {
+                                        let pos = self.sm.byte_to_pos(
+                                            self.source,
+                                            usize::from(s.range().start()),
+                                        );
+                                        self.diags.push(Diagnostic::error(
+                                            pos.line,
+                                            pos.column,
+                                            ErrorCode::E002,
+                                            format!("Cannot delete required TypedDict key '{key}' on '{}'", shape.name),
+                                            None,
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        self.infer_expr(target, None);
+                    }
+                }
+            }
             Stmt::FunctionDef(f) => {
                 let prev = self.register_nested_fn_sig_only(f);
                 self.check_nested_fn_body(f);
@@ -3473,6 +4310,66 @@ impl<'a> TypeChecker<'a> {
                 }
             }
             Expr::Attribute(a) => {
+                if self.strict_mode {
+                    let obj_ty = self.infer_expr(&a.value, None);
+                    let attr_name = a.attr.as_str();
+                    if let PysType::Class(ref cname) | PysType::GenericClass(ref cname, _) = obj_ty
+                    {
+                        let is_frozen_dc = self.env.is_frozen_dataclass(cname);
+                        let is_nt = self.env.named_tuples.contains_key(cname);
+                        let is_cls_var = self.env.has_class_var(cname, attr_name);
+                        let is_final_attr = self.env.has_final_attr(cname, attr_name);
+                        let is_class_obj =
+                            matches!(a.value.as_ref(), Expr::Name(n) if n.id.as_str() == cname);
+                        if is_frozen_dc && self.current_fn_name != "__init__" {
+                            let pos = self
+                                .sm
+                                .byte_to_pos(self.source, usize::from(a.range().start()));
+                            self.diags.push(Diagnostic::error(
+                                pos.line,
+                                pos.column,
+                                ErrorCode::E002,
+                                format!("Cannot assign to field '{attr_name}' of frozen dataclass '{cname}'"),
+                                None,
+                            ));
+                        } else if is_nt {
+                            let pos = self
+                                .sm
+                                .byte_to_pos(self.source, usize::from(a.range().start()));
+                            self.diags.push(Diagnostic::error(
+                                pos.line,
+                                pos.column,
+                                ErrorCode::E002,
+                                format!("Cannot assign to attribute '{attr_name}' of immutable NamedTuple '{cname}'"),
+                                None,
+                            ));
+                        } else if is_cls_var && !is_class_obj {
+                            let pos = self
+                                .sm
+                                .byte_to_pos(self.source, usize::from(a.range().start()));
+                            self.diags.push(Diagnostic::error(
+                                pos.line,
+                                pos.column,
+                                ErrorCode::E002,
+                                format!("Cannot assign to ClassVar '{attr_name}' through instance of '{cname}'"),
+                                None,
+                            ));
+                        } else if is_final_attr && self.current_fn_name != "__init__" {
+                            let pos = self
+                                .sm
+                                .byte_to_pos(self.source, usize::from(a.range().start()));
+                            self.diags.push(Diagnostic::error(
+                                pos.line,
+                                pos.column,
+                                ErrorCode::E002,
+                                format!(
+                                    "Cannot reassign Final attribute '{attr_name}' of '{cname}'"
+                                ),
+                                None,
+                            ));
+                        }
+                    }
+                }
                 if let Expr::Name(vn) = a.value.as_ref() {
                     if vn.id.as_str() == "self" {
                         let key = format!("self.{}", a.attr.as_str());
@@ -3484,6 +4381,43 @@ impl<'a> TypeChecker<'a> {
                                 is_final: false,
                             },
                         );
+                    }
+                }
+            }
+            Expr::Subscript(s) if self.strict_mode => {
+                let obj_ty = self.infer_expr(&s.value, None);
+                if let (PysType::Object(shape), Expr::StringLiteral(sl)) =
+                    (&obj_ty, s.slice.as_ref())
+                {
+                    let key = sl.value.to_str();
+                    if let Some(f) = shape.get_field(key) {
+                        if f.is_readonly {
+                            let pos = self
+                                .sm
+                                .byte_to_pos(self.source, usize::from(s.range().start()));
+                            self.diags.push(Diagnostic::error(
+                                pos.line,
+                                pos.column,
+                                ErrorCode::E002,
+                                format!(
+                                    "Cannot mutate ReadOnly TypedDict key '{key}' on '{}'",
+                                    shape.name
+                                ),
+                                None,
+                            ));
+                        } else if !self.env.is_assignable(val_ty, &f.ty) {
+                            let pos = self.sm.byte_to_pos(self.source, val_byte);
+                            self.diags.push(Diagnostic::error(
+                                pos.line,
+                                pos.column,
+                                ErrorCode::E001,
+                                format!(
+                                    "Type mismatch for TypedDict key '{key}' on '{}': expected '{}', got '{val_ty}'",
+                                    shape.name, f.ty
+                                ),
+                                None,
+                            ));
+                        }
                     }
                 }
             }
@@ -3590,7 +4524,7 @@ impl<'a> TypeChecker<'a> {
         for field in &exp_shape.fields {
             match provided.get(&field.name) {
                 Some((v_expr, v_ty)) => {
-                    if !v_ty.is_assignable_to(&field.ty) {
+                    if !self.env.is_assignable(v_ty, &field.ty) {
                         let vpos = self
                             .sm
                             .byte_to_pos(self.source, usize::from(v_expr.range().start()));
@@ -3623,6 +4557,41 @@ impl<'a> TypeChecker<'a> {
                                 "Add \"{}\": <{}> to the object literal",
                                 field.name, field.ty
                             )),
+                        ));
+                    }
+                }
+            }
+        }
+        // Check extra keys on TypedDicts (`closed=True` or standard TypedDict without `extra_items`)
+        if let Some(meta) = self.env.typed_dict_meta.get(&exp_shape.name) {
+            for (k, (v_expr, v_ty)) in &provided {
+                if exp_shape.get_field(k).is_none() {
+                    let vpos = self
+                        .sm
+                        .byte_to_pos(self.source, usize::from(v_expr.range().start()));
+                    if let Some(extra_ty) = &meta.extra_items {
+                        if !self.env.is_assignable(v_ty, extra_ty) {
+                            self.diags.push(Diagnostic::error(
+                                vpos.line,
+                                vpos.column,
+                                ErrorCode::E004,
+                                format!(
+                                    "Extra key '{k}' of TypedDict '{}' expects '{extra_ty}', got '{v_ty}'",
+                                    exp_shape.name
+                                ),
+                                None,
+                            ));
+                        }
+                    } else if meta.closed {
+                        self.diags.push(Diagnostic::error(
+                            vpos.line,
+                            vpos.column,
+                            ErrorCode::E004,
+                            format!(
+                                "Extra key '{k}' is not allowed on closed TypedDict '{}'",
+                                exp_shape.name
+                            ),
+                            None,
                         ));
                     }
                 }
@@ -3782,6 +4751,8 @@ impl<'a> TypeChecker<'a> {
                                 name: sl.value.to_str().to_string(),
                                 ty: vt,
                                 has_default: false,
+                                is_readonly: false,
+                                is_required: false,
                                 doc: None,
                             });
                         } else {
@@ -4125,6 +5096,36 @@ impl<'a> TypeChecker<'a> {
                             "Dict",
                             "Tuple",
                         ];
+                        if let Some(nt_shape) = self.env.named_tuples.get(&cname) {
+                            if let Expr::NumberLiteral(nl) = s.slice.as_ref() {
+                                if let ast::Number::Int(i) = &nl.value {
+                                    if let Some(idx) = i.as_i64() {
+                                        let len = nt_shape.fields.len() as i64;
+                                        let norm = if idx < 0 { len + idx } else { idx };
+                                        if norm >= 0 && (norm as usize) < nt_shape.fields.len() {
+                                            return nt_shape.fields[norm as usize].ty.clone();
+                                        }
+                                    }
+                                }
+                            } else if let Expr::UnaryOp(u) = s.slice.as_ref() {
+                                if u.op == UnaryOp::USub {
+                                    if let Expr::NumberLiteral(nl) = u.operand.as_ref() {
+                                        if let ast::Number::Int(i) = &nl.value {
+                                            if let Some(pos_idx) = i.as_i64() {
+                                                let norm = nt_shape.fields.len() as i64 - pos_idx;
+                                                if norm >= 0
+                                                    && (norm as usize) < nt_shape.fields.len()
+                                                {
+                                                    return nt_shape.fields[norm as usize]
+                                                        .ty
+                                                        .clone();
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if let Some(ovs) = self.lookup_method_overloads(&cname, "__getitem__") {
                             let idx_ty = if is_slice {
                                 PysType::Class("slice".to_string())
@@ -4775,6 +5776,43 @@ impl<'a> TypeChecker<'a> {
                     }
                     return PysType::Bytes;
                 }
+                "assert_never" if c.arguments.args.len() == 1 => {
+                    let actual = self.infer_expr(&c.arguments.args[0], None);
+                    if self.strict_mode
+                        && !matches!(actual, PysType::Never | PysType::Any | PysType::Unknown)
+                    {
+                        self.diags.push(Diagnostic::error(
+                            call_pos.line,
+                            call_pos.column,
+                            ErrorCode::E001,
+                            format!(
+                                "assert_never failed: argument has type '{actual}' instead of 'Never'"
+                            ),
+                            None,
+                        ));
+                    }
+                    return PysType::Never;
+                }
+                "assert_type" if c.arguments.args.len() == 2 => {
+                    let actual = self.infer_expr(&c.arguments.args[0], None);
+                    let expected = self.resolve_type_expr(&c.arguments.args[1]);
+                    if !self.env.is_equivalent(&actual, &expected) {
+                        self.diags.push(Diagnostic::error(
+                            call_pos.line,
+                            call_pos.column,
+                            ErrorCode::E001,
+                            format!(
+                                "assert_type failed: inferred '{actual}', expected '{expected}'"
+                            ),
+                            None,
+                        ));
+                    }
+                    return expected;
+                }
+                "reveal_type" if !c.arguments.args.is_empty() => {
+                    let actual = self.infer_expr(&c.arguments.args[0], None);
+                    return actual;
+                }
                 "cast" if c.arguments.args.len() == 2 => {
                     let target_ty = self.resolve_type_expr(&c.arguments.args[0]);
                     self.infer_expr(&c.arguments.args[1], None);
@@ -4832,6 +5870,58 @@ impl<'a> TypeChecker<'a> {
                 _ => {}
             }
 
+            // Protocol / ABC instantiation checks
+            if self.strict_mode {
+                if let Some(proto) = self.env.protocols.get(name).cloned() {
+                    self.diags.push(Diagnostic::error(
+                        call_pos.line,
+                        call_pos.column,
+                        ErrorCode::E001,
+                        format!("Cannot instantiate Protocol class '{}'", proto.name),
+                        None,
+                    ));
+                    for arg in &c.arguments.args {
+                        self.infer_expr(arg, None);
+                    }
+                    return PysType::Protocol(proto.clone());
+                }
+                if let Some(abs) = self.env.abstract_methods.get(name) {
+                    if !abs.is_empty() {
+                        let mut sorted: Vec<&str> = abs.iter().map(|s| s.as_str()).collect();
+                        sorted.sort();
+                        self.diags.push(Diagnostic::error(
+                            call_pos.line,
+                            call_pos.column,
+                            ErrorCode::E001,
+                            format!(
+                                "Cannot instantiate abstract class '{}' with abstract method(s): {}",
+                                name,
+                                sorted.join(", ")
+                            ),
+                            None,
+                        ));
+                    }
+                }
+            }
+            // isinstance(x, NonRuntimeProtocol) check
+            if self.strict_mode && name == "isinstance" && c.arguments.args.len() == 2 {
+                if let Expr::Name(tn) = &c.arguments.args[1] {
+                    if let Some(proto) = self.env.protocols.get(tn.id.as_str()) {
+                        if !proto.is_runtime_checkable {
+                            self.diags.push(Diagnostic::error(
+                                call_pos.line,
+                                call_pos.column,
+                                ErrorCode::E001,
+                                format!(
+                                    "Protocol '{}' cannot be used with isinstance() without @runtime_checkable",
+                                    proto.name
+                                ),
+                                None,
+                            ));
+                        }
+                    }
+                }
+            }
             // Interface constructor call: `User(name="Ada", age=30)`
             if let Some(shape) = self.env.interfaces.get(name).cloned() {
                 for kw in &c.arguments.keywords {
@@ -5075,10 +6165,57 @@ impl<'a> TypeChecker<'a> {
                     trust,
                 });
 
+                // Validate unified TypeVar bindings against bounds/constraints
+                if has_generics && self.strict_mode {
+                    for (tv_name, bound_ty) in &tv_bindings {
+                        if let Some(tv_def) = self.env.type_vars.get(tv_name) {
+                            if let Err(reason) = self.env.check_type_var_satisfies(bound_ty, tv_def)
+                            {
+                                self.diags.push(Diagnostic::error(
+                                    call_pos.line,
+                                    call_pos.column,
+                                    ErrorCode::E001,
+                                    reason,
+                                    None,
+                                ));
+                            }
+                        }
+                    }
+                }
+
                 let ret = if has_generics {
                     sig.return_type.substitute(&tv_bindings)
                 } else {
                     sig.return_type
+                };
+                // Specialize generic class constructor return type (e.g. `Box(1)` -> `Box[int]`)
+                let ret = if let PysType::Class(ref cname) = ret {
+                    if let Some(cls_tps) = self.env.class_type_params.get(cname) {
+                        if !cls_tps.is_empty() && !tv_bindings.is_empty() {
+                            let inferred: Vec<PysType> = cls_tps
+                                .iter()
+                                .map(|tp| {
+                                    tv_bindings
+                                        .get(tp)
+                                        .cloned()
+                                        .or_else(|| {
+                                            self.env
+                                                .type_vars
+                                                .get(tp)
+                                                .and_then(|tv| tv.default.clone())
+                                        })
+                                        .unwrap_or(PysType::Any)
+                                })
+                                .collect();
+                            PysType::GenericClass(cname.clone(), inferred)
+                        } else {
+                            ret
+                        }
+                    } else {
+                        ret
+                    }
+                } else {
+                    ret
                 };
                 return if ret == PysType::Unknown || matches!(ret, PysType::TypeVar(_)) {
                     PysType::Any
@@ -5095,8 +6232,67 @@ impl<'a> TypeChecker<'a> {
 
             // Module attribute calls (`math.sqrt(x)`, `os.getcwd()`, `io_mod.read_secret()`)
             if let PysType::Module(m) = &receiver_ty {
+                if matches!(m.as_str(), "typing" | "typing_extensions") {
+                    if mname == "assert_never" && c.arguments.args.len() == 1 {
+                        let actual = self.infer_expr(&c.arguments.args[0], None);
+                        if self.strict_mode
+                            && !matches!(actual, PysType::Never | PysType::Any | PysType::Unknown)
+                        {
+                            self.diags.push(Diagnostic::error(
+                                call_pos.line,
+                                call_pos.column,
+                                ErrorCode::E001,
+                                format!(
+                                    "assert_never failed: argument has type '{actual}' instead of 'Never'"
+                                ),
+                                None,
+                            ));
+                        }
+                        return PysType::Never;
+                    }
+                    if mname == "assert_type" && c.arguments.args.len() == 2 {
+                        let actual = self.infer_expr(&c.arguments.args[0], None);
+                        let expected = self.resolve_type_expr(&c.arguments.args[1]);
+                        if !self.env.is_equivalent(&actual, &expected) {
+                            self.diags.push(Diagnostic::error(
+                                call_pos.line,
+                                call_pos.column,
+                                ErrorCode::E001,
+                                format!(
+                                    "assert_type failed: inferred '{actual}', expected '{expected}'"
+                                ),
+                                None,
+                            ));
+                        }
+                        return expected;
+                    }
+                    if mname == "reveal_type" && !c.arguments.args.is_empty() {
+                        return self.infer_expr(&c.arguments.args[0], None);
+                    }
+                    if mname == "cast" && c.arguments.args.len() == 2 {
+                        let target_ty = self.resolve_type_expr(&c.arguments.args[0]);
+                        self.infer_expr(&c.arguments.args[1], None);
+                        return target_ty;
+                    }
+                }
                 let qualified = format!("{m}.{mname}");
                 self.current_fn_callees.insert(qualified);
+                if m == "array" && mname == "array" {
+                    for arg in &c.arguments.args {
+                        self.infer_expr(arg, None);
+                    }
+                    for kw in &c.arguments.keywords {
+                        self.infer_expr(&kw.value, None);
+                    }
+                    if let Some(Expr::StringLiteral(sl)) = c.arguments.args.first() {
+                        match sl.value.to_str() {
+                            "q" | "l" => return PysType::I64Array,
+                            "d" | "f" => return PysType::F64Array,
+                            _ => {}
+                        }
+                    }
+                    return PysType::Class("array".to_string());
+                }
                 if let Some(stub_sig) = self
                     .module_stubs
                     .get(m)
@@ -5131,6 +6327,68 @@ impl<'a> TypeChecker<'a> {
 
             // Built-in container/string method types
             match &receiver_ty {
+                PysType::Object(shape) => {
+                    let arg_tys: Vec<PysType> = c
+                        .arguments
+                        .args
+                        .iter()
+                        .map(|a| self.infer_expr(a, None))
+                        .collect();
+                    for kw in &c.arguments.keywords {
+                        self.infer_expr(&kw.value, None);
+                    }
+                    if self.strict_mode && mname == "pop" {
+                        if let Some(Expr::StringLiteral(sl)) = c.arguments.args.first() {
+                            let key = sl.value.to_str();
+                            if let Some(f) = shape.get_field(key) {
+                                if f.is_readonly || !f.has_default {
+                                    self.diags.push(Diagnostic::error(
+                                        call_pos.line,
+                                        call_pos.column,
+                                        ErrorCode::E002,
+                                        format!(
+                                            "Cannot pop {} key '{key}' from TypedDict '{}'",
+                                            if f.is_readonly {
+                                                "ReadOnly"
+                                            } else {
+                                                "required"
+                                            },
+                                            shape.name
+                                        ),
+                                        None,
+                                    ));
+                                }
+                                return f.ty.clone();
+                            }
+                        }
+                    } else if self.strict_mode && mname == "clear" {
+                        if shape.fields.iter().any(|f| f.is_readonly || !f.has_default) {
+                            self.diags.push(Diagnostic::error(
+                                call_pos.line,
+                                call_pos.column,
+                                ErrorCode::E002,
+                                format!(
+                                    "Cannot clear TypedDict '{}' with required or ReadOnly keys",
+                                    shape.name
+                                ),
+                                None,
+                            ));
+                        }
+                        return PysType::NoneType;
+                    } else if mname == "get" {
+                        if let Some(Expr::StringLiteral(sl)) = c.arguments.args.first() {
+                            if let Some(f) = shape.get_field(sl.value.to_str()) {
+                                return if let Some(def_ty) = arg_tys.get(1) {
+                                    PysType::union(vec![f.ty.clone(), def_ty.clone()])
+                                } else if f.has_default {
+                                    PysType::optional(f.ty.clone())
+                                } else {
+                                    f.ty.clone()
+                                };
+                            }
+                        }
+                    }
+                }
                 PysType::Dict(k_ty, v_ty) => {
                     let arg_tys: Vec<PysType> = c
                         .arguments
@@ -5633,10 +6891,22 @@ impl<'a> TypeChecker<'a> {
     ) -> PysType {
         let lt_u = match lt {
             PysType::NewType(_, b) => b.as_ref(),
+            PysType::TypeVar(name) => self
+                .env
+                .type_vars
+                .get(name)
+                .and_then(|tv| tv.bound.as_ref())
+                .unwrap_or(lt),
             other => other,
         };
         let rt_u = match rt {
             PysType::NewType(_, b) => b.as_ref(),
+            PysType::TypeVar(name) => self
+                .env
+                .type_vars
+                .get(name)
+                .and_then(|tv| tv.bound.as_ref())
+                .unwrap_or(rt),
             other => other,
         };
         let (lt, rt) = (lt_u, rt_u);
@@ -5893,6 +7163,251 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    fn register_pep695_type_param(&mut self, tp: &ruff_python_ast::TypeParam) -> Option<String> {
+        use crate::frontend::types::{TypeVarDef, Variance};
+        match tp {
+            ruff_python_ast::TypeParam::TypeVar(tv) => {
+                let name = tv.name.to_string();
+                let bound = tv.bound.as_deref().map(|b| self.resolve_type_expr(b));
+                let default = tv.default.as_deref().map(|d| self.resolve_type_expr(d));
+                let mut constraints = Vec::new();
+                let actual_bound = match bound {
+                    Some(PysType::Tuple(elts)) if elts.len() >= 2 => {
+                        constraints = elts;
+                        None
+                    }
+                    other => other,
+                };
+                self.env.type_vars.insert(
+                    name.clone(),
+                    TypeVarDef {
+                        name: name.clone(),
+                        bound: actual_bound,
+                        constraints,
+                        variance: Variance::Invariant,
+                        default,
+                        is_param_spec: false,
+                        is_tuple: false,
+                    },
+                );
+                self.active_type_params.push(name.clone());
+                Some(name)
+            }
+            ruff_python_ast::TypeParam::ParamSpec(ps) => {
+                let name = ps.name.to_string();
+                let default = ps.default.as_deref().map(|d| self.resolve_type_expr(d));
+                self.env.type_vars.insert(
+                    name.clone(),
+                    TypeVarDef {
+                        name: name.clone(),
+                        bound: None,
+                        constraints: Vec::new(),
+                        variance: Variance::Invariant,
+                        default,
+                        is_param_spec: true,
+                        is_tuple: false,
+                    },
+                );
+                self.active_type_params.push(name.clone());
+                Some(name)
+            }
+            ruff_python_ast::TypeParam::TypeVarTuple(tvt) => {
+                let name = tvt.name.to_string();
+                let default = tvt.default.as_deref().map(|d| self.resolve_type_expr(d));
+                self.env.type_vars.insert(
+                    name.clone(),
+                    TypeVarDef {
+                        name: name.clone(),
+                        bound: None,
+                        constraints: Vec::new(),
+                        variance: Variance::Invariant,
+                        default,
+                        is_param_spec: false,
+                        is_tuple: true,
+                    },
+                );
+                self.active_type_params.push(name.clone());
+                Some(name)
+            }
+        }
+    }
+
+    fn register_legacy_type_var(
+        &mut self,
+        lhs_name: &str,
+        helper_name: &str,
+        call: &ast::ExprCall,
+        byte_offset: usize,
+    ) -> PysType {
+        use crate::frontend::types::{TypeVarDef, Variance};
+        let pos = self.sm.byte_to_pos(self.source, byte_offset);
+        let is_param_spec = helper_name == "ParamSpec";
+        let is_tuple = helper_name == "TypeVarTuple";
+
+        if self.strict_mode {
+            if let Some(Expr::StringLiteral(sl)) = call.arguments.args.first() {
+                if sl.value.to_str() != lhs_name {
+                    self.diags.push(Diagnostic::error(
+                        pos.line,
+                        pos.column,
+                        ErrorCode::E001,
+                        format!(
+                            "{helper_name} name '{}' does not match variable name '{lhs_name}'",
+                            sl.value.to_str()
+                        ),
+                        None,
+                    ));
+                }
+            }
+        }
+
+        let constraints: Vec<PysType> = if helper_name == "TypeVar" && call.arguments.args.len() > 1
+        {
+            call.arguments.args[1..]
+                .iter()
+                .map(|a| self.resolve_type_expr(a))
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let mut bound = None;
+        let mut default = None;
+        let mut covariant = false;
+        let mut contravariant = false;
+        for kw in &call.arguments.keywords {
+            match kw.arg.as_deref() {
+                Some("bound") => bound = Some(self.resolve_type_expr(&kw.value)),
+                Some("default") => default = Some(self.resolve_type_expr(&kw.value)),
+                Some("covariant") => {
+                    covariant = matches!(&kw.value, Expr::BooleanLiteral(b) if b.value);
+                }
+                Some("contravariant") => {
+                    contravariant = matches!(&kw.value, Expr::BooleanLiteral(b) if b.value);
+                }
+                _ => {}
+            }
+        }
+
+        if self.strict_mode && helper_name == "TypeVar" {
+            if bound.is_some() && !constraints.is_empty() {
+                self.diags.push(Diagnostic::error(
+                    pos.line,
+                    pos.column,
+                    ErrorCode::E001,
+                    format!("TypeVar '{lhs_name}' cannot specify both 'bound' and constraints"),
+                    None,
+                ));
+            }
+            if constraints.len() == 1 {
+                self.diags.push(Diagnostic::error(
+                    pos.line,
+                    pos.column,
+                    ErrorCode::E001,
+                    format!("TypeVar '{lhs_name}' must have at least 2 type constraints"),
+                    None,
+                ));
+            }
+            if covariant && contravariant {
+                self.diags.push(Diagnostic::error(
+                    pos.line,
+                    pos.column,
+                    ErrorCode::E001,
+                    format!("TypeVar '{lhs_name}' cannot be both covariant and contravariant"),
+                    None,
+                ));
+            }
+        }
+
+        let variance = if covariant {
+            Variance::Covariant
+        } else if contravariant {
+            Variance::Contravariant
+        } else {
+            Variance::Invariant
+        };
+
+        let tv_def = TypeVarDef {
+            name: lhs_name.to_string(),
+            bound,
+            constraints,
+            variance,
+            default: default.clone(),
+            is_param_spec,
+            is_tuple,
+        };
+        if self.strict_mode {
+            if let Some(def_ty) = &default {
+                if let Err(reason) = self.env.check_type_var_satisfies(def_ty, &tv_def) {
+                    self.diags.push(Diagnostic::error(
+                        pos.line,
+                        pos.column,
+                        ErrorCode::E001,
+                        format!("Invalid default for TypeVar '{lhs_name}': {reason}"),
+                        None,
+                    ));
+                }
+            }
+        }
+        self.env.type_vars.insert(lhs_name.to_string(), tv_def);
+        if is_param_spec {
+            PysType::ParamSpec(lhs_name.to_string())
+        } else {
+            PysType::TypeVar(lhs_name.to_string())
+        }
+    }
+
+    fn validate_type_params_args(
+        &mut self,
+        name: &str,
+        params: &[String],
+        args: &[PysType],
+        byte_offset: usize,
+    ) {
+        let pos = self.sm.byte_to_pos(self.source, byte_offset);
+        let has_tuple = params
+            .iter()
+            .any(|p| self.env.type_vars.get(p).is_some_and(|tv| tv.is_tuple));
+        if !has_tuple {
+            let min_required = params
+                .iter()
+                .filter(|p| {
+                    self.env
+                        .type_vars
+                        .get(p.as_str())
+                        .is_none_or(|tv| tv.default.is_none())
+                })
+                .count();
+            if args.len() > params.len() || args.len() < min_required {
+                self.diags.push(Diagnostic::error(
+                    pos.line,
+                    pos.column,
+                    ErrorCode::E001,
+                    format!(
+                        "'{name}' expects {} type argument(s), got {}",
+                        params.len(),
+                        args.len()
+                    ),
+                    None,
+                ));
+                return;
+            }
+        }
+        for (p, a) in params.iter().zip(args.iter()) {
+            if let Some(tv_def) = self.env.type_vars.get(p) {
+                if let Err(reason) = self.env.check_type_var_satisfies(a, tv_def) {
+                    self.diags.push(Diagnostic::error(
+                        pos.line,
+                        pos.column,
+                        ErrorCode::E001,
+                        reason,
+                        None,
+                    ));
+                }
+            }
+        }
+    }
+
     /// Resolve any Python/Sabik type annotation expression, including native `Expr::Dict` inline shapes
     /// (`{ name: str, age: int }` and `{"from": str, "class": str}`)!
     fn resolve_type_expr(&mut self, expr: &Expr) -> PysType {
@@ -5900,7 +7415,7 @@ impl<'a> TypeChecker<'a> {
     }
 
     fn resolve_type_expr_d(&mut self, expr: &Expr, depth: usize) -> PysType {
-        if depth > 4 {
+        if depth > 16 {
             return PysType::Any;
         }
         match expr {
@@ -5970,52 +7485,131 @@ impl<'a> TypeChecker<'a> {
             },
             Expr::NoneLiteral(_) => PysType::NoneType,
             Expr::BinOp(b) if b.op == Operator::BitOr => {
-                let l = self.resolve_type_expr(&b.left);
-                let r = self.resolve_type_expr(&b.right);
+                let l = self.resolve_type_expr_d(&b.left, depth + 1);
+                let r = self.resolve_type_expr_d(&b.right, depth + 1);
                 PysType::union(vec![l, r])
             }
             Expr::Subscript(s) => {
                 if let Expr::Name(base) = s.value.as_ref() {
                     match base.id.as_str() {
                         "list" | "List" | "Deque" | "deque" => {
-                            PysType::List(Box::new(self.resolve_type_expr(&s.slice)))
+                            PysType::List(Box::new(self.resolve_type_expr_d(&s.slice, depth + 1)))
                         }
                         "Sequence" | "MutableSequence" | "Collection" | "Reversible" => {
-                            PysType::Sequence(Box::new(self.resolve_type_expr(&s.slice)))
+                            PysType::Sequence(Box::new(
+                                self.resolve_type_expr_d(&s.slice, depth + 1),
+                            ))
                         }
                         "set" | "Set" | "frozenset" | "FrozenSet" | "AbstractSet"
-                        | "MutableSet" => PysType::Set(Box::new(self.resolve_type_expr(&s.slice))),
-                        "Optional" => PysType::optional(self.resolve_type_expr(&s.slice)),
-                        "Final" | "Required" | "NotRequired" | "Unpack" | "ClassVar"
-                        | "InitVar" => self.resolve_type_expr(&s.slice),
-                        "Annotated" => match s.slice.as_ref() {
-                            Expr::Tuple(t) if !t.elts.is_empty() => {
-                                self.resolve_type_expr(&t.elts[0])
+                        | "MutableSet" => {
+                            PysType::Set(Box::new(self.resolve_type_expr_d(&s.slice, depth + 1)))
+                        }
+                        "Optional" => {
+                            if self.strict_mode && matches!(s.slice.as_ref(), Expr::Tuple(_)) {
+                                let pos = self
+                                    .sm
+                                    .byte_to_pos(self.source, usize::from(s.range().start()));
+                                self.diags.push(Diagnostic::error(
+                                    pos.line,
+                                    pos.column,
+                                    ErrorCode::E001,
+                                    "Optional[...] accepts exactly 1 type argument".to_string(),
+                                    None,
+                                ));
                             }
-                            other => self.resolve_type_expr(other),
-                        },
+                            PysType::optional(self.resolve_type_expr_d(&s.slice, depth + 1))
+                        }
+                        "Final" | "Required" | "NotRequired" | "ReadOnly" | "Unpack"
+                        | "ClassVar" | "InitVar" => {
+                            if self.strict_mode
+                                && matches!(s.slice.as_ref(), Expr::Tuple(_))
+                                && !matches!(base.id.as_str(), "Unpack")
+                            {
+                                let pos = self
+                                    .sm
+                                    .byte_to_pos(self.source, usize::from(s.range().start()));
+                                self.diags.push(Diagnostic::error(
+                                    pos.line,
+                                    pos.column,
+                                    ErrorCode::E001,
+                                    format!("{}[...] accepts exactly 1 type argument", base.id),
+                                    None,
+                                ));
+                            }
+                            self.resolve_type_expr_d(&s.slice, depth + 1)
+                        }
+                        "Annotated" => {
+                            if self.strict_mode
+                                && !matches!(s.slice.as_ref(), Expr::Tuple(t) if t.elts.len() >= 2)
+                            {
+                                let pos = self
+                                    .sm
+                                    .byte_to_pos(self.source, usize::from(s.range().start()));
+                                self.diags.push(Diagnostic::error(
+                                    pos.line,
+                                    pos.column,
+                                    ErrorCode::E001,
+                                    "Annotated[...] requires at least 2 arguments".to_string(),
+                                    None,
+                                ));
+                            }
+                            match s.slice.as_ref() {
+                                Expr::Tuple(t) if !t.elts.is_empty() => {
+                                    self.resolve_type_expr_d(&t.elts[0], depth + 1)
+                                }
+                                other => self.resolve_type_expr_d(other, depth + 1),
+                            }
+                        }
                         "AsyncGenerator" | "AsyncIterable" | "AsyncIterator" => {
                             let y = match s.slice.as_ref() {
                                 Expr::Tuple(t) if !t.elts.is_empty() => {
-                                    self.resolve_type_expr(&t.elts[0])
+                                    self.resolve_type_expr_d(&t.elts[0], depth + 1)
                                 }
-                                other => self.resolve_type_expr(other),
+                                other => self.resolve_type_expr_d(other, depth + 1),
                             };
                             PysType::AsyncIterable(Box::new(y))
                         }
                         "Generator" | "Iterable" | "Iterator" => {
                             let y = match s.slice.as_ref() {
                                 Expr::Tuple(t) if !t.elts.is_empty() => {
-                                    self.resolve_type_expr(&t.elts[0])
+                                    self.resolve_type_expr_d(&t.elts[0], depth + 1)
                                 }
-                                other => self.resolve_type_expr(other),
+                                other => self.resolve_type_expr_d(other, depth + 1),
                             };
                             PysType::Sequence(Box::new(y))
                         }
                         "TypeGuard" => {
-                            PysType::TypeGuard(Box::new(self.resolve_type_expr(&s.slice)))
+                            if self.strict_mode && matches!(s.slice.as_ref(), Expr::Tuple(_)) {
+                                let pos = self
+                                    .sm
+                                    .byte_to_pos(self.source, usize::from(s.range().start()));
+                                self.diags.push(Diagnostic::error(
+                                    pos.line,
+                                    pos.column,
+                                    ErrorCode::E001,
+                                    "TypeGuard[...] accepts exactly 1 type argument".to_string(),
+                                    None,
+                                ));
+                            }
+                            PysType::TypeGuard(Box::new(
+                                self.resolve_type_expr_d(&s.slice, depth + 1),
+                            ))
                         }
-                        "TypeIs" => PysType::TypeIs(Box::new(self.resolve_type_expr(&s.slice))),
+                        "TypeIs" => {
+                            if self.strict_mode && matches!(s.slice.as_ref(), Expr::Tuple(_)) {
+                                let pos = self
+                                    .sm
+                                    .byte_to_pos(self.source, usize::from(s.range().start()));
+                                self.diags.push(Diagnostic::error(
+                                    pos.line,
+                                    pos.column,
+                                    ErrorCode::E001,
+                                    "TypeIs[...] accepts exactly 1 type argument".to_string(),
+                                    None,
+                                ));
+                            }
+                            PysType::TypeIs(Box::new(self.resolve_type_expr_d(&s.slice, depth + 1)))
+                        }
                         "Concatenate" => PysType::Any,
                         "Literal" => {
                             let parse_lit = |e: &Expr| -> Option<LiteralValue> {
@@ -6042,10 +7636,39 @@ impl<'a> TypeChecker<'a> {
                                     _ => None,
                                 }
                             };
-                            let vals: Vec<LiteralValue> = match s.slice.as_ref() {
-                                Expr::Tuple(t) => t.elts.iter().filter_map(parse_lit).collect(),
-                                other => parse_lit(other).into_iter().collect(),
+                            let raw_elts: Vec<&Expr> = match s.slice.as_ref() {
+                                Expr::Tuple(t) => t.elts.iter().collect(),
+                                other => vec![other],
                             };
+                            let mut vals = Vec::new();
+                            for elt in raw_elts {
+                                if let Some(lv) = parse_lit(elt) {
+                                    vals.push(lv);
+                                } else if matches!(
+                                    elt,
+                                    Expr::NoneLiteral(_)
+                                        | Expr::BytesLiteral(_)
+                                        | Expr::Attribute(_)
+                                ) || matches!(elt, Expr::Subscript(sub) if matches!(sub.value.as_ref(), Expr::Name(n) if n.id.as_str() == "Literal"))
+                                {
+                                    // Allowed in Python typing Literal (None, bytes, enum members, nested Literal)
+                                } else if self.strict_mode {
+                                    let is_known_alias = matches!(elt, Expr::Name(n) if self.env.type_aliases.contains_key(n.id.as_str()));
+                                    if !is_known_alias {
+                                        let pos = self.sm.byte_to_pos(
+                                            self.source,
+                                            usize::from(elt.range().start()),
+                                        );
+                                        self.diags.push(Diagnostic::error(
+                                            pos.line,
+                                            pos.column,
+                                            ErrorCode::E001,
+                                            "Invalid argument inside Literal[...]".to_string(),
+                                            Some("Literal accepts int, bool, str, bytes, None, or Enum members".to_string()),
+                                        ));
+                                    }
+                                }
+                            }
                             if vals.is_empty() {
                                 PysType::Any
                             } else {
@@ -6054,18 +7677,22 @@ impl<'a> TypeChecker<'a> {
                         }
                         "Union" => {
                             if let Expr::Tuple(t) = s.slice.as_ref() {
-                                let ts = t.elts.iter().map(|e| self.resolve_type_expr(e)).collect();
+                                let ts = t
+                                    .elts
+                                    .iter()
+                                    .map(|e| self.resolve_type_expr_d(e, depth + 1))
+                                    .collect();
                                 PysType::union(ts)
                             } else {
-                                self.resolve_type_expr(&s.slice)
+                                self.resolve_type_expr_d(&s.slice, depth + 1)
                             }
                         }
                         "dict" | "Dict" | "Mapping" | "MutableMapping" | "DefaultDict"
                         | "defaultdict" => {
                             if let Expr::Tuple(t) = s.slice.as_ref() {
                                 if t.elts.len() == 2 {
-                                    let k = self.resolve_type_expr(&t.elts[0]);
-                                    let v = self.resolve_type_expr(&t.elts[1]);
+                                    let k = self.resolve_type_expr_d(&t.elts[0], depth + 1);
+                                    let v = self.resolve_type_expr_d(&t.elts[1], depth + 1);
                                     return PysType::Dict(Box::new(k), Box::new(v));
                                 }
                             }
@@ -6080,38 +7707,107 @@ impl<'a> TypeChecker<'a> {
                                 if t.elts.len() == 2
                                     && matches!(t.elts[1], Expr::EllipsisLiteral(_))
                                 {
-                                    let inner = self.resolve_type_expr(&t.elts[0]);
+                                    let inner = self.resolve_type_expr_d(&t.elts[0], depth + 1);
                                     return PysType::VarTuple(Box::new(inner));
+                                }
+                                if t.elts.iter().filter(|e| {
+                                    match e {
+                                        Expr::Subscript(sub) => {
+                                            if matches!(sub.value.as_ref(), Expr::Name(n) if n.id.as_str() == "Unpack") {
+                                                matches!(sub.slice.as_ref(), Expr::Subscript(inner) if matches!(inner.slice.as_ref(), Expr::Tuple(it) if it.elts.len() == 2 && matches!(it.elts[1], Expr::EllipsisLiteral(_))))
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                        Expr::Starred(st) => {
+                                            matches!(st.value.as_ref(), Expr::Subscript(inner) if matches!(inner.slice.as_ref(), Expr::Tuple(it) if it.elts.len() == 2 && matches!(it.elts[1], Expr::EllipsisLiteral(_))))
+                                        }
+                                        _ => false,
+                                    }
+                                }).count() > 1 && self.strict_mode {
+                                    let pos = self.sm.byte_to_pos(self.source, usize::from(s.range().start()));
+                                    self.diags.push(Diagnostic::error(
+                                        pos.line,
+                                        pos.column,
+                                        ErrorCode::E001,
+                                        "Multiple unbounded unpacked tuples are not allowed in tuple[...]".to_string(),
+                                        None,
+                                    ));
                                 }
                                 if t.elts.iter().any(is_unpack) {
                                     return PysType::VarTuple(Box::new(PysType::Any));
                                 }
-                                let ts = t.elts.iter().map(|e| self.resolve_type_expr(e)).collect();
+                                let ts = t
+                                    .elts
+                                    .iter()
+                                    .map(|e| self.resolve_type_expr_d(e, depth + 1))
+                                    .collect();
                                 PysType::Tuple(ts)
                             } else if is_unpack(s.slice.as_ref()) {
                                 PysType::VarTuple(Box::new(PysType::Any))
                             } else {
-                                PysType::Tuple(vec![self.resolve_type_expr(&s.slice)])
+                                PysType::Tuple(vec![self.resolve_type_expr_d(&s.slice, depth + 1)])
                             }
                         }
                         "Callable" => {
                             if let Expr::Tuple(t) = s.slice.as_ref() {
                                 if t.elts.len() == 2 {
-                                    let params = match &t.elts[0] {
+                                    let first = &t.elts[0];
+                                    let valid_first = matches!(
+                                        first,
+                                        Expr::List(_) | Expr::EllipsisLiteral(_)
+                                    ) || matches!(first, Expr::Name(n) if self.env.type_vars.get(n.id.as_str()).is_some_and(|tv| tv.is_param_spec) || matches!(self.env.type_aliases.get(n.id.as_str()), Some(PysType::ParamSpec(_))))
+                                        || matches!(first, Expr::Subscript(sub) if matches!(sub.value.as_ref(), Expr::Name(n) if n.id.as_str() == "Concatenate"));
+                                    if self.strict_mode && !valid_first {
+                                        let pos = self.sm.byte_to_pos(
+                                            self.source,
+                                            usize::from(first.range().start()),
+                                        );
+                                        self.diags.push(Diagnostic::error(
+                                            pos.line,
+                                            pos.column,
+                                            ErrorCode::E001,
+                                            "First argument to Callable[...] must be a parameter list, '...', ParamSpec, or Concatenate[...]".to_string(),
+                                            None,
+                                        ));
+                                    }
+                                    let params = match first {
                                         Expr::List(l) => l
                                             .elts
                                             .iter()
-                                            .map(|e| self.resolve_type_expr(e))
+                                            .map(|e| self.resolve_type_expr_d(e, depth + 1))
                                             .collect(),
                                         _ => vec![],
                                     };
-                                    let ret = self.resolve_type_expr(&t.elts[1]);
+                                    let ret = self.resolve_type_expr_d(&t.elts[1], depth + 1);
                                     return PysType::Callable {
                                         params,
                                         ret: Box::new(ret),
                                         min_params: None,
                                     };
+                                } else if self.strict_mode {
+                                    let pos = self
+                                        .sm
+                                        .byte_to_pos(self.source, usize::from(s.range().start()));
+                                    self.diags.push(Diagnostic::error(
+                                        pos.line,
+                                        pos.column,
+                                        ErrorCode::E001,
+                                        "Callable[...] requires exactly 2 arguments".to_string(),
+                                        None,
+                                    ));
                                 }
+                            } else if self.strict_mode {
+                                let pos = self
+                                    .sm
+                                    .byte_to_pos(self.source, usize::from(s.range().start()));
+                                self.diags.push(Diagnostic::error(
+                                    pos.line,
+                                    pos.column,
+                                    ErrorCode::E001,
+                                    "Callable[...] requires exactly 2 arguments".to_string(),
+                                    None,
+                                ));
                             }
                             PysType::Callable {
                                 params: vec![],
@@ -6122,11 +7818,37 @@ impl<'a> TypeChecker<'a> {
                         "Type" | "type" => PysType::Class("type".to_string()),
                         other => {
                             let targs: Vec<PysType> = match s.slice.as_ref() {
-                                Expr::Tuple(t) => {
-                                    t.elts.iter().map(|e| self.resolve_type_expr(e)).collect()
-                                }
-                                single => vec![self.resolve_type_expr(single)],
+                                Expr::Tuple(t) => t
+                                    .elts
+                                    .iter()
+                                    .map(|e| self.resolve_type_expr_d(e, depth + 1))
+                                    .collect(),
+                                single => vec![self.resolve_type_expr_d(single, depth + 1)],
                             };
+                            if let Some(aparams) = self.env.type_alias_params.get(other).cloned() {
+                                if self.strict_mode && depth == 0 {
+                                    self.validate_type_params_args(
+                                        other,
+                                        &aparams,
+                                        &targs,
+                                        usize::from(s.range().start()),
+                                    );
+                                }
+                                if let Some(al) = self.env.type_aliases.get(other).cloned() {
+                                    let sm = self.env.alias_subst_map(other, &targs);
+                                    return al.substitute(&sm);
+                                }
+                            }
+                            if let Some(cparams) = self.env.class_type_params.get(other).cloned() {
+                                if self.strict_mode && depth == 0 {
+                                    self.validate_type_params_args(
+                                        other,
+                                        &cparams,
+                                        &targs,
+                                        usize::from(s.range().start()),
+                                    );
+                                }
+                            }
                             if self.env.classes.contains_key(other)
                                 || self.env.dataclasses.contains_key(other)
                                 || self.env.class_type_params.contains_key(other)
@@ -6157,12 +7879,14 @@ impl<'a> TypeChecker<'a> {
                         Some(Expr::StringLiteral(sl)) => sl.value.to_str().to_string(),
                         _ => continue,
                     };
-                    let field_ty = self.resolve_type_expr(&item.value);
+                    let field_ty = self.resolve_type_expr_d(&item.value, depth + 1);
                     key_sig.push_str(&format!("{}:{};", field_name, field_ty));
                     fields.push(FieldSig {
                         name: field_name,
                         ty: field_ty,
                         has_default: false,
+                        is_readonly: false,
+                        is_required: false,
                         doc: None,
                     });
                 }
@@ -6182,6 +7906,21 @@ impl<'a> TypeChecker<'a> {
                     shape: shape.clone(),
                 });
                 PysType::Object(shape)
+            }
+            Expr::NumberLiteral(_) | Expr::BooleanLiteral(_) | Expr::Call(_)
+                if self.strict_mode =>
+            {
+                let pos = self
+                    .sm
+                    .byte_to_pos(self.source, usize::from(expr.range().start()));
+                self.diags.push(Diagnostic::error(
+                    pos.line,
+                    pos.column,
+                    ErrorCode::E001,
+                    "Invalid expression in type annotation".to_string(),
+                    None,
+                ));
+                PysType::Any
             }
             _ => PysType::Any,
         }
