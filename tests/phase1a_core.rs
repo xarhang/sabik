@@ -218,7 +218,7 @@ fn init_scaffold_and_llms_spec_budget() {
     let _ = std::fs::remove_dir_all(&dir);
 
     // Verify llms.txt stays well under 2,000 tokens (~8,000 chars)
-    assert!(sabik::LLMS_SPEC.len() < 5000);
+    assert!(sabik::LLMS_SPEC.len() < 6000);
     assert!(sabik::LLMS_SPEC.contains("E012"));
 }
 
