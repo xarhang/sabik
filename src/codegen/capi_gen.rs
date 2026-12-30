@@ -1946,7 +1946,7 @@ struct PyRef {{
     PyObject* release() {{ PyObject* r = p; p = nullptr; return r; }}
 }};
 
-static inline bool _sabik_try_i64(PyObject* o, int64_t& out) {{
+[[maybe_unused]] static inline bool _sabik_try_i64(PyObject* o, int64_t& out) {{
     if (!PyLong_CheckExact(o)) return false;
     int ovf = 0;
     long long v = PyLong_AsLongLongAndOverflow(o, &ovf);
@@ -1955,7 +1955,7 @@ static inline bool _sabik_try_i64(PyObject* o, int64_t& out) {{
     return true;
 }}
 
-static inline PyObject* _sabik_fast_getitem_borrowed(PyObject* obj, PyObject* key, bool& owned) {{
+[[maybe_unused]] static inline PyObject* _sabik_fast_getitem_borrowed(PyObject* obj, PyObject* key, bool& owned) {{
     if (PyDict_CheckExact(obj)) {{
         owned = false;
         PyObject* v = PyDict_GetItemWithError(obj, key);

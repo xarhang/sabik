@@ -12,6 +12,7 @@ use std::process::Command;
 fn run_python3(file: &Path, extra_pythonpath: Option<&Path>) -> (i32, String, String) {
     let mut cmd = Command::new("python3");
     cmd.arg(file);
+    cmd.env("PYTHONUTF8", "1");
     if let Some(pp) = extra_pythonpath {
         let existing = std::env::var("PYTHONPATH").unwrap_or_default();
         if existing.is_empty() {
