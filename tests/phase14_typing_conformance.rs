@@ -451,3 +451,103 @@ def check_never(x: int) -> Never:
     );
     assert!(has_line(47), "assert_never(int) should error: {errs:?}");
 }
+
+#[test]
+fn waves1_to_4_pyrefly_variance_aliases_unpack_kwargs_typeddict_namedtuple() {
+    let src = r#"
+from typing import Generic, NamedTuple, NewType, NotRequired, Required, ReadOnly, TypeAliasType, TypeVar, TypedDict, Unpack, ClassVar, final
+
+T = TypeVar("T")
+T_co = TypeVar("T_co", covariant=True)
+BadNT = NewType("Wrong", int)
+BadBase = NewType("BadBase", int | str)
+BadAlias = TypeAliasType("WrongAlias", list[T], type_params=(T,))
+
+class BadCo(Generic[T_co]):
+    def take(self, x: T_co) -> None:
+        pass
+
+class GoodBox(Generic[T]):
+    def __init__(self, x: T) -> None:
+        self.x = x
+
+GoodBox[int]("wrong")
+
+class TD(TypedDict):
+    v1: Required[int]
+    v2: NotRequired[str]
+
+class BadTDMethod(TypedDict):
+    a: int
+    def foo(self) -> int:
+        return 1
+
+def kw_fn(**kwargs: Unpack[TD]) -> None:
+    pass
+
+kw_fn()
+kw_fn(v1=1, v2="ok")
+td_val: TD = {"v1": 2}
+kw_fn(v1=1, **td_val)
+
+class BadNTUnderscore(NamedTuple):
+    _hidden: int
+
+class BadNTMixin(NamedTuple, object):
+    x: int
+
+class P2(NamedTuple):
+    x: int
+    y: str
+
+p = P2(1, "a")
+bad_idx = p[5]
+bad_neg = p[-5]
+
+class BadCV(Generic[T]):
+    c: ClassVar[T]
+
+NonGen = int | str
+bad_sub: NonGen[int]
+bad_dict_ann: {"a": int}
+"#;
+    let errs = error_codes(src, "test_waves1_4.py");
+    let has_line = |ln: usize| errs.iter().any(|(l, _, _)| *l == ln);
+    assert!(has_line(6), "NewType name mismatch should error: {errs:?}");
+    assert!(has_line(7), "NewType union base should error: {errs:?}");
+    assert!(
+        has_line(8),
+        "TypeAliasType name mismatch should error: {errs:?}"
+    );
+    assert!(
+        has_line(10),
+        "covariant TypeVar in contravariant param should error: {errs:?}"
+    );
+    assert!(has_line(18), "GoodBox[int]('wrong') should error: {errs:?}");
+    assert!(has_line(26), "method in TypedDict should error: {errs:?}");
+    assert!(
+        has_line(32),
+        "kw_fn() missing required v1 should error: {errs:?}"
+    );
+    assert!(!has_line(33), "kw_fn(v1=1, v2='ok') should pass: {errs:?}");
+    assert!(
+        has_line(35),
+        "kw_fn(v1=1, **td_val) duplicate key should error: {errs:?}"
+    );
+    assert!(
+        has_line(38),
+        "NamedTuple _hidden field should error: {errs:?}"
+    );
+    assert!(
+        has_line(40),
+        "NamedTuple mixin with object should error: {errs:?}"
+    );
+    assert!(has_line(48), "P2[5] OOB should error: {errs:?}");
+    assert!(has_line(49), "P2[-5] OOB should error: {errs:?}");
+    assert!(has_line(52), "ClassVar[T] should error: {errs:?}");
+    assert!(has_line(55), "NonGen[int] should error: {errs:?}");
+    assert!(
+        has_line(56),
+        "dict literal annotation in .py should error: {errs:?}"
+    );
+}

@@ -201,9 +201,7 @@ impl<'a> TypeChecker<'a> {
                         let resolved = self.resolve_type_expr(&ta.value);
                         self.active_type_params = prev_tps;
                         let aname = n.id.to_string();
-                        if !params.is_empty() {
-                            self.env.type_alias_params.insert(aname.clone(), params);
-                        }
+                        self.env.type_alias_params.insert(aname.clone(), params);
                         self.env.type_aliases.insert(aname.clone(), resolved);
                         self.env.define(
                             aname,
@@ -219,9 +217,13 @@ impl<'a> TypeChecker<'a> {
                     if is_type_alias_annotation(&aa.annotation) {
                         if let (Expr::Name(n), Some(val)) = (aa.target.as_ref(), &aa.value) {
                             let resolved = self.resolve_type_expr(val);
-                            self.env.type_aliases.insert(n.id.to_string(), resolved);
+                            let mut params = Vec::new();
+                            resolved.collect_free_type_vars(&mut params);
+                            let aname = n.id.to_string();
+                            self.env.type_alias_params.insert(aname.clone(), params);
+                            self.env.type_aliases.insert(aname.clone(), resolved);
                             self.env.define(
-                                n.id.to_string(),
+                                aname,
                                 VarBinding {
                                     ty: PysType::Any,
                                     is_explicit_annotation: true,
@@ -258,11 +260,155 @@ impl<'a> TypeChecker<'a> {
                                         is_final: false,
                                     },
                                 );
+                            } else if helper_name == Some("TypeAliasType")
+                                && call.arguments.args.len() >= 2
+                            {
+                                let aname = lhs_name.id.to_string();
+                                if self.strict_mode {
+                                    if let Some(Expr::StringLiteral(sl)) =
+                                        call.arguments.args.first()
+                                    {
+                                        if sl.value.to_str() != aname {
+                                            let pos = self.sm.byte_to_pos(
+                                                self.source,
+                                                usize::from(call.range().start()),
+                                            );
+                                            self.diags.push(Diagnostic::error(
+                                                pos.line,
+                                                pos.column,
+                                                ErrorCode::E001,
+                                                format!(
+                                                    "TypeAliasType name '{}' does not match variable name '{aname}'",
+                                                    sl.value.to_str()
+                                                ),
+                                                None,
+                                            ));
+                                        }
+                                    } else {
+                                        let pos = self.sm.byte_to_pos(
+                                            self.source,
+                                            usize::from(call.arguments.args[0].range().start()),
+                                        );
+                                        self.diags.push(Diagnostic::error(
+                                            pos.line,
+                                            pos.column,
+                                            ErrorCode::E001,
+                                            "TypeAliasType name must be a string literal"
+                                                .to_string(),
+                                            None,
+                                        ));
+                                    }
+                                }
+                                let mut params = Vec::new();
+                                for kw in &call.arguments.keywords {
+                                    if kw.arg.as_deref() == Some("type_params") {
+                                        if let Expr::Tuple(t) = &kw.value {
+                                            for elt in &t.elts {
+                                                if let Expr::Name(tn) = elt {
+                                                    params.push(tn.id.to_string());
+                                                } else if self.strict_mode {
+                                                    let pos = self.sm.byte_to_pos(
+                                                        self.source,
+                                                        usize::from(elt.range().start()),
+                                                    );
+                                                    self.diags.push(Diagnostic::error(
+                                                        pos.line,
+                                                        pos.column,
+                                                        ErrorCode::E001,
+                                                        "TypeAliasType type_params must contain TypeVar/ParamSpec/TypeVarTuple names".to_string(),
+                                                        None,
+                                                    ));
+                                                }
+                                            }
+                                        } else if self.strict_mode {
+                                            let pos = self.sm.byte_to_pos(
+                                                self.source,
+                                                usize::from(kw.value.range().start()),
+                                            );
+                                            self.diags.push(Diagnostic::error(
+                                                pos.line,
+                                                pos.column,
+                                                ErrorCode::E001,
+                                                "TypeAliasType type_params must be a tuple"
+                                                    .to_string(),
+                                                None,
+                                            ));
+                                        }
+                                    }
+                                }
+                                let resolved = self.resolve_type_expr(&call.arguments.args[1]);
+                                self.env.type_alias_params.insert(aname.clone(), params);
+                                self.env.type_aliases.insert(aname.clone(), resolved);
+                                self.env.define(
+                                    aname,
+                                    VarBinding {
+                                        ty: PysType::Any,
+                                        is_explicit_annotation: true,
+                                        is_final: true,
+                                    },
+                                );
                             } else if helper_name == Some("NewType")
                                 && call.arguments.args.len() == 2
                             {
                                 let nt_name = lhs_name.id.to_string();
+                                if self.strict_mode {
+                                    if let Some(Expr::StringLiteral(sl)) =
+                                        call.arguments.args.first()
+                                    {
+                                        if sl.value.to_str() != nt_name {
+                                            let pos = self.sm.byte_to_pos(
+                                                self.source,
+                                                usize::from(call.range().start()),
+                                            );
+                                            self.diags.push(Diagnostic::error(
+                                                pos.line,
+                                                pos.column,
+                                                ErrorCode::E001,
+                                                format!(
+                                                    "NewType name '{}' does not match variable name '{nt_name}'",
+                                                    sl.value.to_str()
+                                                ),
+                                                None,
+                                            ));
+                                        }
+                                    }
+                                }
                                 let base = self.resolve_type_expr(&call.arguments.args[1]);
+                                if self.strict_mode {
+                                    let bad_base = matches!(
+                                        &base,
+                                        PysType::Any
+                                            | PysType::Union(_)
+                                            | PysType::Literal(_)
+                                            | PysType::Protocol(_)
+                                            | PysType::Object(_)
+                                            | PysType::TypeVar(_)
+                                            | PysType::ParamSpec(_)
+                                            | PysType::Callable { .. }
+                                    ) || matches!(
+                                        &call.arguments.args[1],
+                                        Expr::Subscript(sub) if matches!(
+                                            sub.value.as_ref(),
+                                            Expr::Name(wn) if matches!(
+                                                wn.id.as_str(),
+                                                "Final" | "ClassVar" | "Annotated" | "Required" | "NotRequired" | "ReadOnly"
+                                            )
+                                        )
+                                    );
+                                    if bad_base {
+                                        let pos = self.sm.byte_to_pos(
+                                            self.source,
+                                            usize::from(call.arguments.args[1].range().start()),
+                                        );
+                                        self.diags.push(Diagnostic::error(
+                                            pos.line,
+                                            pos.column,
+                                            ErrorCode::E001,
+                                            format!("Invalid base type '{base}' for NewType '{nt_name}'"),
+                                            None,
+                                        ));
+                                    }
+                                }
                                 let nt = PysType::NewType(nt_name.clone(), Box::new(base.clone()));
                                 self.env.type_aliases.insert(nt_name.clone(), nt.clone());
                                 self.env.functions.insert(
@@ -303,6 +449,26 @@ impl<'a> TypeChecker<'a> {
                                     kw.arg.as_deref() == Some("closed")
                                         && matches!(&kw.value, Expr::BooleanLiteral(b) if b.value)
                                 });
+                                let extra_items = call.arguments.keywords.iter().find_map(|kw| {
+                                    if kw.arg.as_deref() == Some("extra_items") {
+                                        Some(self.resolve_type_expr(&kw.value))
+                                    } else {
+                                        None
+                                    }
+                                });
+                                if self.strict_mode && closed && extra_items.is_some() {
+                                    let pos = self.sm.byte_to_pos(
+                                        self.source,
+                                        usize::from(call.range().start()),
+                                    );
+                                    self.diags.push(Diagnostic::error(
+                                        pos.line,
+                                        pos.column,
+                                        ErrorCode::E001,
+                                        format!("TypedDict '{td_name}' cannot specify both 'closed=True' and 'extra_items'"),
+                                        None,
+                                    ));
+                                }
                                 let mut td_fields = Vec::new();
                                 if let Expr::Dict(d) = &call.arguments.args[1] {
                                     for item in &d.items {
@@ -350,7 +516,7 @@ impl<'a> TypeChecker<'a> {
                                     crate::frontend::types::TypedDictMeta {
                                         total: !total_false,
                                         closed,
-                                        extra_items: None,
+                                        extra_items,
                                     },
                                 );
                                 self.env.interfaces.insert(td_name.clone(), shape.clone());
@@ -433,6 +599,11 @@ impl<'a> TypeChecker<'a> {
                         } else if is_likely_type_alias_expr_for_name(lhs_name.id.as_str(), &a.value)
                         {
                             let resolved = self.resolve_type_expr(&a.value);
+                            let mut params = Vec::new();
+                            resolved.collect_free_type_vars(&mut params);
+                            self.env
+                                .type_alias_params
+                                .insert(lhs_name.id.to_string(), params);
                             self.env
                                 .type_aliases
                                 .insert(lhs_name.id.to_string(), resolved);
@@ -1514,6 +1685,52 @@ impl<'a> TypeChecker<'a> {
         } else {
             None
         };
+        if is_typed_dict && self.strict_mode {
+            let cls_pos = self
+                .sm
+                .byte_to_pos(self.source, usize::from(cls.range().start()));
+            if let Some(args) = &cls.arguments {
+                for kw in &args.keywords {
+                    if let Some(k) = kw.arg.as_deref() {
+                        if !matches!(k, "total" | "closed" | "extra_items") {
+                            let kpos = self
+                                .sm
+                                .byte_to_pos(self.source, usize::from(kw.range().start()));
+                            self.diags.push(Diagnostic::error(
+                                kpos.line,
+                                kpos.column,
+                                ErrorCode::E001,
+                                format!("Invalid keyword argument '{k}' in TypedDict class '{cname_tmp}'"),
+                                None,
+                            ));
+                        }
+                    }
+                }
+            }
+            if td_closed && td_extra_items.is_some() {
+                self.diags.push(Diagnostic::error(
+                    cls_pos.line,
+                    cls_pos.column,
+                    ErrorCode::E001,
+                    format!("TypedDict '{cname_tmp}' cannot specify both 'closed=True' and 'extra_items'"),
+                    None,
+                ));
+            }
+            for body_s in &cls.body {
+                if let Stmt::FunctionDef(m) = body_s {
+                    let mpos = self
+                        .sm
+                        .byte_to_pos(self.source, usize::from(m.range().start()));
+                    self.diags.push(Diagnostic::error(
+                        mpos.line,
+                        mpos.column,
+                        ErrorCode::E001,
+                        format!("Methods are not allowed in TypedDict class '{cname_tmp}'"),
+                        None,
+                    ));
+                }
+            }
+        }
         // Check @final class subclassing, Protocol base validity, TypedDict base validity, dataclass frozen mismatch
         if self.strict_mode {
             let cls_pos = self
@@ -1540,6 +1757,15 @@ impl<'a> TypeChecker<'a> {
                             None,
                         ));
                     }
+                }
+                if is_named_tuple && p != "NamedTuple" && p != "Generic" {
+                    self.diags.push(Diagnostic::error(
+                        cls_pos.line,
+                        cls_pos.column,
+                        ErrorCode::E001,
+                        format!("NamedTuple '{cname_tmp}' cannot inherit from '{p}'"),
+                        None,
+                    ));
                 }
                 if is_protocol
                     && p != "Generic"
@@ -1762,6 +1988,20 @@ impl<'a> TypeChecker<'a> {
                             }
                         }
                         if is_named_tuple && self.strict_mode {
+                            if fname.starts_with('_') {
+                                let fpos = self
+                                    .sm
+                                    .byte_to_pos(self.source, usize::from(aa.range().start()));
+                                self.diags.push(Diagnostic::error(
+                                    fpos.line,
+                                    fpos.column,
+                                    ErrorCode::E001,
+                                    format!(
+                                        "NamedTuple field name '{fname}' cannot start with '_'"
+                                    ),
+                                    None,
+                                ));
+                            }
                             if has_default {
                                 seen_pos_default = true;
                             } else if seen_pos_default {
@@ -1776,6 +2016,18 @@ impl<'a> TypeChecker<'a> {
                                     None,
                                 ));
                             }
+                        }
+                        if is_classvar && self.strict_mode && ty.contains_type_var() {
+                            let fpos = self
+                                .sm
+                                .byte_to_pos(self.source, usize::from(aa.range().start()));
+                            self.diags.push(Diagnostic::error(
+                                fpos.line,
+                                fpos.column,
+                                ErrorCode::E001,
+                                format!("ClassVar '{fname}' cannot contain a TypeVar: '{ty}'"),
+                                None,
+                            ));
                         }
                         fields.push(FieldSig {
                             name: fname.clone(),
@@ -1978,14 +2230,40 @@ impl<'a> TypeChecker<'a> {
                 _ => {}
             }
         }
-        let cls_tps = std::mem::replace(&mut self.active_type_params, prev_tps);
+        let mut cls_tps = std::mem::replace(&mut self.active_type_params, prev_tps);
 
         let name = cls.name.to_string();
+        // Check subclassing NewType or PEP 695 type alias
+        if self.strict_mode {
+            let cls_pos = self
+                .sm
+                .byte_to_pos(self.source, usize::from(cls.range().start()));
+            for p in &parents {
+                if matches!(self.env.type_aliases.get(p), Some(PysType::NewType(_, _))) {
+                    self.diags.push(Diagnostic::error(
+                        cls_pos.line,
+                        cls_pos.column,
+                        ErrorCode::E001,
+                        format!("Cannot subclass NewType '{p}'"),
+                        None,
+                    ));
+                } else if self.env.type_alias_params.contains_key(p)
+                    && !self.env.classes.contains_key(p)
+                    && !self.env.interfaces.contains_key(p)
+                    && !self.env.protocols.contains_key(p)
+                {
+                    self.diags.push(Diagnostic::error(
+                        cls_pos.line,
+                        cls_pos.column,
+                        ErrorCode::E001,
+                        format!("Cannot subclass type alias '{p}'"),
+                        None,
+                    ));
+                }
+            }
+        }
         if !parents.is_empty() {
             self.env.class_parents.insert(name.clone(), parents);
-        }
-        if !cls_tps.is_empty() {
-            self.env.class_type_params.insert(name.clone(), cls_tps);
         }
         // Record generic base instantiations (e.g. `class IntBox(Box[int])`)
         if let Some(args) = &cls.arguments {
@@ -1998,13 +2276,47 @@ impl<'a> TypeChecker<'a> {
                         _ => None,
                     };
                     if let Some(bname) = head {
-                        if !matches!(bname, "Generic" | "Protocol") {
+                        if matches!(bname, "Generic" | "Protocol") {
+                            // Detect duplicate TypeVars in `Generic[T, T]` or `Protocol[T, T]`
+                            if self.strict_mode {
+                                let mut seen_tv = std::collections::HashSet::new();
+                                let elts: Vec<&Expr> = match sub.slice.as_ref() {
+                                    Expr::Tuple(t) => t.elts.iter().collect(),
+                                    single => vec![single],
+                                };
+                                for elt in elts {
+                                    if let Expr::Name(n) = elt {
+                                        if !seen_tv.insert(n.id.as_str()) {
+                                            let pos = self.sm.byte_to_pos(
+                                                self.source,
+                                                usize::from(elt.range().start()),
+                                            );
+                                            self.diags.push(Diagnostic::error(
+                                                pos.line,
+                                                pos.column,
+                                                ErrorCode::E001,
+                                                format!(
+                                                    "Duplicate type parameter '{}' in {bname}[...]",
+                                                    n.id
+                                                ),
+                                                None,
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
                             let bargs: Vec<PysType> = match sub.slice.as_ref() {
                                 Expr::Tuple(t) => {
                                     t.elts.iter().map(|e| self.resolve_type_expr(e)).collect()
                                 }
                                 single => vec![self.resolve_type_expr(single)],
                             };
+                            if cls_tps.is_empty() {
+                                for ba in &bargs {
+                                    ba.collect_free_type_vars(&mut cls_tps);
+                                }
+                            }
                             gen_bases.push((bname.to_string(), bargs));
                         }
                     }
@@ -2013,6 +2325,37 @@ impl<'a> TypeChecker<'a> {
             if !gen_bases.is_empty() {
                 self.env.class_generic_bases.insert(name.clone(), gen_bases);
             }
+        }
+        if !cls_tps.is_empty() {
+            // Run Pyrefly-inspired structural variance inference & validation
+            let (inferred_vars, var_errs) =
+                crate::frontend::variance::infer_and_check_class_variance(
+                    &name,
+                    &cls_tps,
+                    &class_attrs,
+                    &class_methods,
+                    &readonly_attrs,
+                    dc_frozen || is_named_tuple,
+                    &self.env,
+                );
+            if self.strict_mode {
+                let cls_pos = self
+                    .sm
+                    .byte_to_pos(self.source, usize::from(cls.range().start()));
+                for msg in var_errs {
+                    self.diags.push(Diagnostic::error(
+                        cls_pos.line,
+                        cls_pos.column,
+                        ErrorCode::E001,
+                        msg,
+                        None,
+                    ));
+                }
+            }
+            self.env
+                .class_param_variances
+                .insert(name.clone(), inferred_vars);
+            self.env.class_type_params.insert(name.clone(), cls_tps);
         }
         if is_final_class {
             self.env.final_classes.insert(name.clone());
@@ -5104,6 +5447,19 @@ impl<'a> TypeChecker<'a> {
                                         let norm = if idx < 0 { len + idx } else { idx };
                                         if norm >= 0 && (norm as usize) < nt_shape.fields.len() {
                                             return nt_shape.fields[norm as usize].ty.clone();
+                                        } else if self.strict_mode {
+                                            let pos = self.sm.byte_to_pos(
+                                                self.source,
+                                                usize::from(s.slice.range().start()),
+                                            );
+                                            self.diags.push(Diagnostic::error(
+                                                pos.line,
+                                                pos.column,
+                                                ErrorCode::E007,
+                                                format!("Index {idx} out of range for NamedTuple '{cname}' (len {len})"),
+                                                None,
+                                            ));
+                                            return PysType::Any;
                                         }
                                     }
                                 }
@@ -5112,13 +5468,27 @@ impl<'a> TypeChecker<'a> {
                                     if let Expr::NumberLiteral(nl) = u.operand.as_ref() {
                                         if let ast::Number::Int(i) = &nl.value {
                                             if let Some(pos_idx) = i.as_i64() {
-                                                let norm = nt_shape.fields.len() as i64 - pos_idx;
+                                                let len = nt_shape.fields.len() as i64;
+                                                let norm = len - pos_idx;
                                                 if norm >= 0
                                                     && (norm as usize) < nt_shape.fields.len()
                                                 {
                                                     return nt_shape.fields[norm as usize]
                                                         .ty
                                                         .clone();
+                                                } else if self.strict_mode {
+                                                    let pos = self.sm.byte_to_pos(
+                                                        self.source,
+                                                        usize::from(s.slice.range().start()),
+                                                    );
+                                                    self.diags.push(Diagnostic::error(
+                                                        pos.line,
+                                                        pos.column,
+                                                        ErrorCode::E007,
+                                                        format!("Index -{pos_idx} out of range for NamedTuple '{cname}' (len {len})"),
+                                                        None,
+                                                    ));
+                                                    return PysType::Any;
                                                 }
                                             }
                                         }
@@ -5677,6 +6047,82 @@ impl<'a> TypeChecker<'a> {
                     let _ = self.resolve_type_expr(&s.slice);
                     return PysType::Dict(Box::new(PysType::Str), Box::new(PysType::Any));
                 }
+                // Specialized generic class constructor call: `Box[int](42)`, `Property[str]("", 3.1)`
+                let cname = n.id.as_str();
+                if self.env.class_type_params.contains_key(cname) {
+                    let targs: Vec<PysType> = match s.slice.as_ref() {
+                        Expr::Tuple(t) => {
+                            t.elts.iter().map(|e| self.resolve_type_expr(e)).collect()
+                        }
+                        single => vec![self.resolve_type_expr(single)],
+                    };
+                    if let Some(cparams) = self.env.class_type_params.get(cname).cloned() {
+                        if self.strict_mode {
+                            self.validate_type_params_args(
+                                cname,
+                                &cparams,
+                                &targs,
+                                usize::from(s.range().start()),
+                            );
+                        }
+                    }
+                    let sm = self.env.generic_subst_map(cname, &targs);
+                    let ctor_sig = self
+                        .env
+                        .lookup_class_method(cname, "__init__")
+                        .cloned()
+                        .or_else(|| self.env.lookup_class_method(cname, "__new__").cloned())
+                        .or_else(|| self.env.functions.get(cname).cloned());
+                    if let Some(sig) = ctor_sig {
+                        let pos_params: Vec<ParamSig> = sig
+                            .params
+                            .iter()
+                            .filter(|p| p.name != "self" && p.name != "cls" && !p.is_kwonly)
+                            .cloned()
+                            .collect();
+                        for (i, arg) in c.arguments.args.iter().enumerate() {
+                            let exp_ty = pos_params.get(i).map(|p| p.ty.substitute(&sm));
+                            let at = self.infer_expr(arg, exp_ty.as_ref());
+                            if self.strict_mode {
+                                if let Some(exp) = exp_ty {
+                                    self.validate_assignment_value(
+                                        arg,
+                                        &at,
+                                        &exp,
+                                        usize::from(arg.range().start()),
+                                    );
+                                }
+                            }
+                        }
+                        for kw in &c.arguments.keywords {
+                            let exp_ty = kw.arg.as_ref().and_then(|k| {
+                                sig.params
+                                    .iter()
+                                    .find(|p| p.name == k.as_str())
+                                    .map(|p| p.ty.substitute(&sm))
+                            });
+                            let at = self.infer_expr(&kw.value, exp_ty.as_ref());
+                            if self.strict_mode {
+                                if let Some(exp) = exp_ty {
+                                    self.validate_assignment_value(
+                                        &kw.value,
+                                        &at,
+                                        &exp,
+                                        usize::from(kw.value.range().start()),
+                                    );
+                                }
+                            }
+                        }
+                    } else {
+                        for arg in &c.arguments.args {
+                            self.infer_expr(arg, None);
+                        }
+                        for kw in &c.arguments.keywords {
+                            self.infer_expr(&kw.value, None);
+                        }
+                    }
+                    return PysType::GenericClass(cname.to_string(), targs);
+                }
             }
         }
 
@@ -6070,6 +6516,128 @@ impl<'a> TypeChecker<'a> {
                             }
                         }
                     }
+                    // Validate `**kwargs: Unpack[TypedDict]` call sites
+                    if let Some(PysType::Object(td_shape)) = sig.kwarg_ty.as_ref() {
+                        let mut td_provided: std::collections::HashSet<String> =
+                            bound.iter().map(|s| s.to_string()).collect();
+                        for kw in &c.arguments.keywords {
+                            let kw_pos = self
+                                .sm
+                                .byte_to_pos(self.source, usize::from(kw.range().start()));
+                            if let Some(k) = &kw.arg {
+                                let kname = k.as_str();
+                                td_provided.insert(kname.to_string());
+                                if td_shape.get_field(kname).is_none()
+                                    && !sig.params.iter().any(|p| p.name == kname)
+                                {
+                                    if let Some(meta) = self.env.typed_dict_meta.get(&td_shape.name)
+                                    {
+                                        if meta.closed
+                                            || matches!(meta.extra_items, Some(PysType::Never))
+                                        {
+                                            self.diags.push(Diagnostic::error(
+                                                kw_pos.line,
+                                                kw_pos.column,
+                                                ErrorCode::E006,
+                                                format!(
+                                                    "Unexpected keyword argument '{kname}' for TypedDict kwargs '{}'",
+                                                    td_shape.name
+                                                ),
+                                                None,
+                                            ));
+                                        }
+                                    }
+                                }
+                            } else {
+                                // `**expr` unpacking
+                                let u_ty = self.infer_expr(&kw.value, None);
+                                match &u_ty {
+                                    PysType::Object(src_td) => {
+                                        for sf in &src_td.fields {
+                                            if !sf.has_default
+                                                && !td_provided.insert(sf.name.clone())
+                                            {
+                                                self.diags.push(Diagnostic::error(
+                                                    kw_pos.line,
+                                                    kw_pos.column,
+                                                    ErrorCode::E006,
+                                                    format!(
+                                                        "Multiple values for keyword argument '{}' in call to '{}'",
+                                                        sf.name, name
+                                                    ),
+                                                    None,
+                                                ));
+                                            } else if let Some(ef) = td_shape.get_field(&sf.name) {
+                                                if !self.env.is_assignable(&sf.ty, &ef.ty) {
+                                                    self.diags.push(Diagnostic::error(
+                                                        kw_pos.line,
+                                                        kw_pos.column,
+                                                        ErrorCode::E001,
+                                                        format!(
+                                                            "Unpacked key '{}' expects '{}', got '{}'",
+                                                            sf.name, ef.ty, sf.ty
+                                                        ),
+                                                        None,
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    PysType::Dict(dk, dv) => {
+                                        if !self.env.is_assignable(dk, &PysType::Str) {
+                                            self.diags.push(Diagnostic::error(
+                                                kw_pos.line,
+                                                kw_pos.column,
+                                                ErrorCode::E001,
+                                                format!(
+                                                    "Unpacked dict keys must be 'str', got '{dk}'"
+                                                ),
+                                                None,
+                                            ));
+                                        }
+                                        for ef in &td_shape.fields {
+                                            if !self.env.is_assignable(dv, &ef.ty) {
+                                                self.diags.push(Diagnostic::error(
+                                                    kw_pos.line,
+                                                    kw_pos.column,
+                                                    ErrorCode::E001,
+                                                    format!(
+                                                        "Unpacked dict value type '{dv}' is incompatible with TypedDict field '{}' ('{}')",
+                                                        ef.name, ef.ty
+                                                    ),
+                                                    None,
+                                                ));
+                                                break;
+                                            }
+                                        }
+                                        // Unknown dynamic keys prevent checking missing required fields strictly
+                                        for ef in &td_shape.fields {
+                                            td_provided.insert(ef.name.clone());
+                                        }
+                                    }
+                                    _ => {
+                                        for ef in &td_shape.fields {
+                                            td_provided.insert(ef.name.clone());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for ef in &td_shape.fields {
+                            if !ef.has_default && !td_provided.contains(&ef.name) {
+                                self.diags.push(Diagnostic::error(
+                                    call_pos.line,
+                                    call_pos.column,
+                                    ErrorCode::E006,
+                                    format!(
+                                        "Missing required keyword argument '{}' (from Unpack[{}]) in call to '{}'",
+                                        ef.name, td_shape.name, name
+                                    ),
+                                    None,
+                                ));
+                            }
+                        }
+                    }
                 }
 
                 let mut any_untrusted_arg = false;
@@ -6373,6 +6941,50 @@ impl<'a> TypeChecker<'a> {
                                 ),
                                 None,
                             ));
+                        }
+                        return PysType::NoneType;
+                    } else if mname == "update" {
+                        if self.strict_mode {
+                            if let Some(Expr::Dict(d)) = c.arguments.args.first() {
+                                for item in &d.items {
+                                    if let Some(Expr::StringLiteral(sl)) = &item.key {
+                                        let key = sl.value.to_str();
+                                        if let Some(f) = shape.get_field(key) {
+                                            if f.is_readonly {
+                                                let kpos = self.sm.byte_to_pos(
+                                                    self.source,
+                                                    usize::from(item.value.range().start()),
+                                                );
+                                                self.diags.push(Diagnostic::error(
+                                                    kpos.line,
+                                                    kpos.column,
+                                                    ErrorCode::E002,
+                                                    format!("Cannot update ReadOnly key '{key}' on TypedDict '{}'", shape.name),
+                                                    None,
+                                                ));
+                                            } else {
+                                                let vt = self.infer_expr(&item.value, Some(&f.ty));
+                                                if !self.env.is_assignable(&vt, &f.ty) {
+                                                    let kpos = self.sm.byte_to_pos(
+                                                        self.source,
+                                                        usize::from(item.value.range().start()),
+                                                    );
+                                                    self.diags.push(Diagnostic::error(
+                                                        kpos.line,
+                                                        kpos.column,
+                                                        ErrorCode::E001,
+                                                        format!(
+                                                            "TypedDict '{}' key '{key}' expects '{}', got '{vt}'",
+                                                            shape.name, f.ty
+                                                        ),
+                                                        None,
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                         return PysType::NoneType;
                     } else if mname == "get" {
@@ -7185,6 +7797,7 @@ impl<'a> TypeChecker<'a> {
                         bound: actual_bound,
                         constraints,
                         variance: Variance::Invariant,
+                        infer_variance: true,
                         default,
                         is_param_spec: false,
                         is_tuple: false,
@@ -7203,6 +7816,7 @@ impl<'a> TypeChecker<'a> {
                         bound: None,
                         constraints: Vec::new(),
                         variance: Variance::Invariant,
+                        infer_variance: false,
                         default,
                         is_param_spec: true,
                         is_tuple: false,
@@ -7221,6 +7835,7 @@ impl<'a> TypeChecker<'a> {
                         bound: None,
                         constraints: Vec::new(),
                         variance: Variance::Invariant,
+                        infer_variance: false,
                         default,
                         is_param_spec: false,
                         is_tuple: true,
@@ -7275,6 +7890,7 @@ impl<'a> TypeChecker<'a> {
         let mut default = None;
         let mut covariant = false;
         let mut contravariant = false;
+        let mut infer_variance = false;
         for kw in &call.arguments.keywords {
             match kw.arg.as_deref() {
                 Some("bound") => bound = Some(self.resolve_type_expr(&kw.value)),
@@ -7285,11 +7901,25 @@ impl<'a> TypeChecker<'a> {
                 Some("contravariant") => {
                     contravariant = matches!(&kw.value, Expr::BooleanLiteral(b) if b.value);
                 }
+                Some("infer_variance") => {
+                    infer_variance = matches!(&kw.value, Expr::BooleanLiteral(b) if b.value);
+                }
                 _ => {}
             }
         }
 
         if self.strict_mode && helper_name == "TypeVar" {
+            for c in &constraints {
+                if c.contains_type_var() {
+                    self.diags.push(Diagnostic::error(
+                        pos.line,
+                        pos.column,
+                        ErrorCode::E001,
+                        format!("TypeVar '{lhs_name}' constraint cannot contain a TypeVar: '{c}'"),
+                        None,
+                    ));
+                }
+            }
             if bound.is_some() && !constraints.is_empty() {
                 self.diags.push(Diagnostic::error(
                     pos.line,
@@ -7318,6 +7948,17 @@ impl<'a> TypeChecker<'a> {
                 ));
             }
         }
+        if self.strict_mode && is_tuple && (bound.is_some() || covariant || contravariant) {
+            self.diags.push(Diagnostic::error(
+                pos.line,
+                pos.column,
+                ErrorCode::E001,
+                format!(
+                    "TypeVarTuple '{lhs_name}' cannot specify bound, covariant, or contravariant"
+                ),
+                None,
+            ));
+        }
 
         let variance = if covariant {
             Variance::Covariant
@@ -7332,6 +7973,7 @@ impl<'a> TypeChecker<'a> {
             bound,
             constraints,
             variance,
+            infer_variance,
             default: default.clone(),
             is_param_spec,
             is_tuple,
@@ -7428,6 +8070,18 @@ impl<'a> TypeChecker<'a> {
                         }
                     }
                 }
+                if self.strict_mode {
+                    let pos = self
+                        .sm
+                        .byte_to_pos(self.source, usize::from(sl.range().start()));
+                    self.diags.push(Diagnostic::error(
+                        pos.line,
+                        pos.column,
+                        ErrorCode::E001,
+                        format!("Invalid forward reference type expression: {txt:?}"),
+                        None,
+                    ));
+                }
                 PysType::Any
             }
             Expr::Name(n) => match n.id.as_str() {
@@ -7459,18 +8113,69 @@ impl<'a> TypeChecker<'a> {
                     ret: Box::new(PysType::Any),
                     min_params: None,
                 },
+                "Generic" => {
+                    if self.strict_mode {
+                        let pos = self
+                            .sm
+                            .byte_to_pos(self.source, usize::from(n.range().start()));
+                        self.diags.push(Diagnostic::error(
+                            pos.line,
+                            pos.column,
+                            ErrorCode::E001,
+                            "Generic is not valid in a type annotation".to_string(),
+                            None,
+                        ));
+                    }
+                    PysType::Any
+                }
                 other => {
                     if self.active_type_params.iter().any(|t| t == other) {
                         PysType::TypeVar(other.to_string())
                     } else if let Some(alias) = self.env.type_aliases.get(other) {
                         alias.clone()
                     } else if let Some(b) = self.env.lookup(other) {
-                        if matches!(b.ty, PysType::TypeVar(_)) {
+                        if matches!(b.ty, PysType::TypeVar(_) | PysType::ParamSpec(_)) {
                             b.ty.clone()
                         } else if let Some(shape) = self.env.interfaces.get(other) {
                             PysType::Object(shape.clone())
                         } else if let Some(proto) = self.env.protocols.get(other) {
                             PysType::Protocol(proto.clone())
+                        } else if self.env.classes.contains_key(other)
+                            || self.env.dataclasses.contains_key(other)
+                            || self.env.named_tuples.contains_key(other)
+                            || self.env.enums.contains_key(other)
+                        {
+                            PysType::Class(other.to_string())
+                        } else if self.strict_mode
+                            && matches!(
+                                b.ty,
+                                PysType::Module(_)
+                                    | PysType::Int
+                                    | PysType::Float
+                                    | PysType::Bool
+                                    | PysType::Str
+                                    | PysType::Bytes
+                                    | PysType::List(_)
+                                    | PysType::Dict(_, _)
+                                    | PysType::Set(_)
+                                    | PysType::Tuple(_)
+                                    | PysType::Literal(_)
+                            )
+                            && !matches!(other, "object" | "type" | "complex" | "slice")
+                        {
+                            let pos = self
+                                .sm
+                                .byte_to_pos(self.source, usize::from(n.range().start()));
+                            self.diags.push(Diagnostic::error(
+                                pos.line,
+                                pos.column,
+                                ErrorCode::E001,
+                                format!(
+                                    "'{other}' is a runtime value, not a valid type expression"
+                                ),
+                                None,
+                            ));
+                            PysType::Any
                         } else {
                             PysType::Class(other.to_string())
                         }
@@ -7485,9 +8190,38 @@ impl<'a> TypeChecker<'a> {
             },
             Expr::NoneLiteral(_) => PysType::NoneType,
             Expr::BinOp(b) if b.op == Operator::BitOr => {
+                if self.strict_mode
+                    && (matches!(b.left.as_ref(), Expr::StringLiteral(_))
+                        || matches!(b.right.as_ref(), Expr::StringLiteral(_)))
+                {
+                    let pos = self
+                        .sm
+                        .byte_to_pos(self.source, usize::from(b.range().start()));
+                    self.diags.push(Diagnostic::error(
+                        pos.line,
+                        pos.column,
+                        ErrorCode::E001,
+                        "Cannot use '|' union operator directly with string forward reference"
+                            .to_string(),
+                        Some("Quote the entire union expression, e.g. \"A | int\"".to_string()),
+                    ));
+                }
                 let l = self.resolve_type_expr_d(&b.left, depth + 1);
                 let r = self.resolve_type_expr_d(&b.right, depth + 1);
                 PysType::union(vec![l, r])
+            }
+            Expr::BinOp(b) if self.strict_mode => {
+                let pos = self
+                    .sm
+                    .byte_to_pos(self.source, usize::from(b.range().start()));
+                self.diags.push(Diagnostic::error(
+                    pos.line,
+                    pos.column,
+                    ErrorCode::E001,
+                    "Invalid binary operator in type annotation".to_string(),
+                    None,
+                ));
+                PysType::Any
             }
             Expr::Subscript(s) => {
                 if let Expr::Name(base) = s.value.as_ref() {
@@ -7610,7 +8344,59 @@ impl<'a> TypeChecker<'a> {
                             }
                             PysType::TypeIs(Box::new(self.resolve_type_expr_d(&s.slice, depth + 1)))
                         }
-                        "Concatenate" => PysType::Any,
+                        "Generic" => {
+                            if self.strict_mode {
+                                let pos = self
+                                    .sm
+                                    .byte_to_pos(self.source, usize::from(s.range().start()));
+                                self.diags.push(Diagnostic::error(
+                                    pos.line,
+                                    pos.column,
+                                    ErrorCode::E001,
+                                    "Generic[...] is not valid in a type annotation".to_string(),
+                                    None,
+                                ));
+                            }
+                            PysType::Any
+                        }
+                        "Concatenate" => {
+                            if self.strict_mode {
+                                match s.slice.as_ref() {
+                                    Expr::Tuple(t) if t.elts.len() >= 2 => {
+                                        let last = t.elts.last().unwrap();
+                                        let last_is_ps = matches!(last, Expr::Name(n) if self.env.type_vars.get(n.id.as_str()).is_some_and(|tv| tv.is_param_spec) || matches!(self.env.type_aliases.get(n.id.as_str()), Some(PysType::ParamSpec(_))));
+                                        if !last_is_ps {
+                                            let pos = self.sm.byte_to_pos(
+                                                self.source,
+                                                usize::from(last.range().start()),
+                                            );
+                                            self.diags.push(Diagnostic::error(
+                                                pos.line,
+                                                pos.column,
+                                                ErrorCode::E001,
+                                                "Last argument to Concatenate[...] must be a ParamSpec".to_string(),
+                                                None,
+                                            ));
+                                        }
+                                    }
+                                    _ => {
+                                        let pos = self.sm.byte_to_pos(
+                                            self.source,
+                                            usize::from(s.range().start()),
+                                        );
+                                        self.diags.push(Diagnostic::error(
+                                            pos.line,
+                                            pos.column,
+                                            ErrorCode::E001,
+                                            "Concatenate[...] requires at least 2 arguments"
+                                                .to_string(),
+                                            None,
+                                        ));
+                                    }
+                                }
+                            }
+                            PysType::Any
+                        }
                         "Literal" => {
                             let parse_lit = |e: &Expr| -> Option<LiteralValue> {
                                 match e {
@@ -7775,8 +8561,29 @@ impl<'a> TypeChecker<'a> {
                                         Expr::List(l) => l
                                             .elts
                                             .iter()
-                                            .map(|e| self.resolve_type_expr_d(e, depth + 1))
+                                            .map(|e| {
+                                                if self.strict_mode
+                                                    && matches!(e, Expr::EllipsisLiteral(_))
+                                                {
+                                                    let pos = self.sm.byte_to_pos(
+                                                        self.source,
+                                                        usize::from(e.range().start()),
+                                                    );
+                                                    self.diags.push(Diagnostic::error(
+                                                        pos.line,
+                                                        pos.column,
+                                                        ErrorCode::E001,
+                                                        "'...' is not allowed inside Callable parameter list".to_string(),
+                                                        None,
+                                                    ));
+                                                }
+                                                self.resolve_type_expr_d(e, depth + 1)
+                                            })
                                             .collect(),
+                                        Expr::Subscript(sub) if matches!(sub.value.as_ref(), Expr::Name(n) if n.id.as_str() == "Concatenate") => {
+                                            let _ = self.resolve_type_expr_d(first, depth + 1);
+                                            vec![]
+                                        }
                                         _ => vec![],
                                     };
                                     let ret = self.resolve_type_expr_d(&t.elts[1], depth + 1);
@@ -7826,13 +8633,29 @@ impl<'a> TypeChecker<'a> {
                                 single => vec![self.resolve_type_expr_d(single, depth + 1)],
                             };
                             if let Some(aparams) = self.env.type_alias_params.get(other).cloned() {
-                                if self.strict_mode && depth == 0 {
-                                    self.validate_type_params_args(
-                                        other,
-                                        &aparams,
-                                        &targs,
-                                        usize::from(s.range().start()),
-                                    );
+                                if self.strict_mode {
+                                    if aparams.is_empty() {
+                                        let pos = self.sm.byte_to_pos(
+                                            self.source,
+                                            usize::from(s.range().start()),
+                                        );
+                                        self.diags.push(Diagnostic::error(
+                                            pos.line,
+                                            pos.column,
+                                            ErrorCode::E001,
+                                            format!(
+                                                "Type alias '{other}' is not generic and cannot be subscripted"
+                                            ),
+                                            None,
+                                        ));
+                                    } else {
+                                        self.validate_type_params_args(
+                                            other,
+                                            &aparams,
+                                            &targs,
+                                            usize::from(s.range().start()),
+                                        );
+                                    }
                                 }
                                 if let Some(al) = self.env.type_aliases.get(other).cloned() {
                                     let sm = self.env.alias_subst_map(other, &targs);
@@ -7840,7 +8663,7 @@ impl<'a> TypeChecker<'a> {
                                 }
                             }
                             if let Some(cparams) = self.env.class_type_params.get(other).cloned() {
-                                if self.strict_mode && depth == 0 {
+                                if self.strict_mode {
                                     self.validate_type_params_args(
                                         other,
                                         &cparams,
@@ -7865,12 +8688,81 @@ impl<'a> TypeChecker<'a> {
                             }
                         }
                     }
+                } else if let Expr::Attribute(at) = s.value.as_ref() {
+                    let attr_name = at.attr.as_str();
+                    let targs: Vec<PysType> = match s.slice.as_ref() {
+                        Expr::Tuple(t) => t
+                            .elts
+                            .iter()
+                            .map(|e| self.resolve_type_expr_d(e, depth + 1))
+                            .collect(),
+                        single => vec![self.resolve_type_expr_d(single, depth + 1)],
+                    };
+                    match attr_name {
+                        "List" | "list" | "Deque" | "deque" if targs.len() == 1 => {
+                            PysType::List(Box::new(targs[0].clone()))
+                        }
+                        "Sequence" | "MutableSequence" | "Iterable" | "Iterator" | "Collection"
+                        | "Reversible" | "Generator"
+                            if !targs.is_empty() =>
+                        {
+                            PysType::Sequence(Box::new(targs[0].clone()))
+                        }
+                        "Set" | "set" | "FrozenSet" | "frozenset" | "AbstractSet"
+                        | "MutableSet"
+                            if targs.len() == 1 =>
+                        {
+                            PysType::Set(Box::new(targs[0].clone()))
+                        }
+                        "Dict" | "dict" | "Mapping" | "MutableMapping" if targs.len() == 2 => {
+                            PysType::Dict(Box::new(targs[0].clone()), Box::new(targs[1].clone()))
+                        }
+                        "Optional" if targs.len() == 1 => PysType::optional(targs[0].clone()),
+                        "Union" => PysType::union(targs),
+                        "Final" | "ClassVar" | "Required" | "NotRequired" | "ReadOnly"
+                        | "Unpack" | "InitVar"
+                            if !targs.is_empty() =>
+                        {
+                            targs[0].clone()
+                        }
+                        "Annotated" if !targs.is_empty() => targs[0].clone(),
+                        "Type" | "type" => PysType::Class("type".to_string()),
+                        other => PysType::GenericClass(other.to_string(), targs),
+                    }
                 } else {
+                    if self.strict_mode {
+                        let pos = self
+                            .sm
+                            .byte_to_pos(self.source, usize::from(s.range().start()));
+                        self.diags.push(Diagnostic::error(
+                            pos.line,
+                            pos.column,
+                            ErrorCode::E001,
+                            "Invalid subscript base in type annotation".to_string(),
+                            None,
+                        ));
+                    }
                     PysType::Any
                 }
             }
             // Native `.pys` inline structural object type: `{ name: str, age: int }` or `{"from": str}`!
             Expr::Dict(d) => {
+                if !self.is_pys && self.strict_mode {
+                    let pos = self
+                        .sm
+                        .byte_to_pos(self.source, usize::from(d.range().start()));
+                    self.diags.push(Diagnostic::error(
+                        pos.line,
+                        pos.column,
+                        ErrorCode::E001,
+                        "Dict literal is not a valid type annotation in Python".to_string(),
+                        Some(
+                            "Use TypedDict, dict[K, V], or a .pys file for inline shapes"
+                                .to_string(),
+                        ),
+                    ));
+                    return PysType::Any;
+                }
                 let mut fields = Vec::new();
                 let mut key_sig = String::new();
                 for item in &d.items {
@@ -7907,7 +8799,27 @@ impl<'a> TypeChecker<'a> {
                 });
                 PysType::Object(shape)
             }
-            Expr::NumberLiteral(_) | Expr::BooleanLiteral(_) | Expr::Call(_)
+            Expr::NumberLiteral(_)
+            | Expr::BooleanLiteral(_)
+            | Expr::BytesLiteral(_)
+            | Expr::FString(_)
+            | Expr::List(_)
+            | Expr::Tuple(_)
+            | Expr::Set(_)
+            | Expr::ListComp(_)
+            | Expr::SetComp(_)
+            | Expr::DictComp(_)
+            | Expr::Generator(_)
+            | Expr::Lambda(_)
+            | Expr::If(_)
+            | Expr::BoolOp(_)
+            | Expr::UnaryOp(_)
+            | Expr::Compare(_)
+            | Expr::Call(_)
+            | Expr::Named(_)
+            | Expr::Await(_)
+            | Expr::Yield(_)
+            | Expr::YieldFrom(_)
                 if self.strict_mode =>
             {
                 let pos = self

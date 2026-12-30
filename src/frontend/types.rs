@@ -81,6 +81,8 @@ pub struct TypeVarDef {
     pub bound: Option<PysType>,
     pub constraints: Vec<PysType>,
     pub variance: Variance,
+    #[serde(default)]
+    pub infer_variance: bool,
     pub default: Option<PysType>,
     pub is_param_spec: bool,
     pub is_tuple: bool,
@@ -406,7 +408,7 @@ impl PysType {
 
     pub fn contains_type_var(&self) -> bool {
         match self {
-            PysType::TypeVar(_) => true,
+            PysType::TypeVar(_) | PysType::ParamSpec(_) => true,
             PysType::List(t)
             | PysType::Sequence(t)
             | PysType::Set(t)
@@ -423,6 +425,40 @@ impl PysType {
                 params.iter().any(|p| p.contains_type_var()) || ret.contains_type_var()
             }
             _ => false,
+        }
+    }
+
+    pub fn collect_free_type_vars(&self, out: &mut Vec<String>) {
+        match self {
+            PysType::TypeVar(n) | PysType::ParamSpec(n) => {
+                if !out.contains(n) {
+                    out.push(n.clone());
+                }
+            }
+            PysType::List(t)
+            | PysType::Sequence(t)
+            | PysType::Set(t)
+            | PysType::VarTuple(t)
+            | PysType::Awaitable(t)
+            | PysType::AsyncIterable(t)
+            | PysType::TypeGuard(t)
+            | PysType::TypeIs(t) => t.collect_free_type_vars(out),
+            PysType::Dict(k, v) => {
+                k.collect_free_type_vars(out);
+                v.collect_free_type_vars(out);
+            }
+            PysType::Tuple(ts) | PysType::Union(ts) | PysType::GenericClass(_, ts) => {
+                for t in ts {
+                    t.collect_free_type_vars(out);
+                }
+            }
+            PysType::Callable { params, ret, .. } => {
+                for p in params {
+                    p.collect_free_type_vars(out);
+                }
+                ret.collect_free_type_vars(out);
+            }
+            _ => {}
         }
     }
 
@@ -679,6 +715,7 @@ pub struct TypeEnv {
     pub class_methods: BTreeMap<String, BTreeMap<String, FunctionSig>>,
     pub class_parents: BTreeMap<String, Vec<String>>,
     pub class_type_params: BTreeMap<String, Vec<String>>,
+    pub class_param_variances: BTreeMap<String, Vec<Variance>>,
     pub class_generic_bases: BTreeMap<String, Vec<(String, Vec<PysType>)>>,
     pub type_vars: BTreeMap<String, TypeVarDef>,
     pub type_alias_params: BTreeMap<String, Vec<String>>,
@@ -1071,6 +1108,7 @@ impl TypeEnv {
             class_methods: BTreeMap::new(),
             class_parents,
             class_type_params: BTreeMap::new(),
+            class_param_variances: BTreeMap::new(),
             class_generic_bases: BTreeMap::new(),
             type_vars: BTreeMap::new(),
             type_alias_params: BTreeMap::new(),
@@ -1533,15 +1571,20 @@ impl TypeEnv {
                     return true;
                 }
                 let tparams = self.class_type_params.get(b);
+                let inferred_vars = self.class_param_variances.get(b);
                 mapped_args
                     .iter()
                     .zip(ba.iter())
                     .enumerate()
                     .all(|(i, (x, y))| {
-                        let variance = tparams
-                            .and_then(|ps| ps.get(i))
-                            .and_then(|pname| self.type_vars.get(pname))
-                            .map(|tv| tv.variance)
+                        let variance = inferred_vars
+                            .and_then(|vs| vs.get(i).copied())
+                            .or_else(|| {
+                                tparams
+                                    .and_then(|ps| ps.get(i))
+                                    .and_then(|pname| self.type_vars.get(pname))
+                                    .map(|tv| tv.variance)
+                            })
                             .unwrap_or(Variance::Covariant);
                         match variance {
                             Variance::Covariant => self.is_assignable_inner(x, y, seen, depth + 1),
@@ -1675,10 +1718,29 @@ impl TypeEnv {
                         .all(|f| self.is_assignable_inner(&f.ty, v, seen, depth + 1))
             }
             (PysType::Object(src), PysType::Object(exp)) => {
+                let is_td_exp = self.typed_dict_meta.contains_key(&exp.name);
+                let is_td_src = self.typed_dict_meta.contains_key(&src.name);
                 for f in &exp.fields {
                     match src.get_field(&f.name) {
                         Some(sf) => {
-                            if !self.is_assignable_inner(&sf.ty, &f.ty, seen, depth + 1) {
+                            if is_td_exp && is_td_src {
+                                if sf.is_readonly && !f.is_readonly {
+                                    return false;
+                                }
+                                if sf.has_default && !f.has_default {
+                                    return false;
+                                }
+                                if f.is_readonly {
+                                    if !self.is_assignable_inner(&sf.ty, &f.ty, seen, depth + 1) {
+                                        return false;
+                                    }
+                                } else if !matches!(sf.ty, PysType::Any | PysType::Unknown)
+                                    && !matches!(f.ty, PysType::Any | PysType::Unknown)
+                                    && !self.is_equivalent_inner(&sf.ty, &f.ty, seen, depth + 1)
+                                {
+                                    return false;
+                                }
+                            } else if !self.is_assignable_inner(&sf.ty, &f.ty, seen, depth + 1) {
                                 return false;
                             }
                         }
@@ -1948,6 +2010,23 @@ impl TypeEnv {
                                 proto.name,
                                 exp_p.len()
                             ));
+                            break;
+                        }
+                        let mut param_err = None;
+                        for (ep, ap) in exp_p.iter().zip(act_p.iter()) {
+                            if !matches!(ep.ty, PysType::Any | PysType::Unknown)
+                                && !matches!(ap.ty, PysType::Any | PysType::Unknown)
+                                && !self.is_assignable_inner(&ep.ty, &ap.ty, seen, depth + 1)
+                            {
+                                param_err = Some(format!(
+                                    "method '{mname}' parameter '{}' has type '{}', expected supertype of '{}'",
+                                    ap.name, ap.ty, ep.ty
+                                ));
+                                break;
+                            }
+                        }
+                        if let Some(err) = param_err {
+                            result = Some(err);
                             break;
                         }
                         if !self.is_assignable_inner(
