@@ -8,7 +8,7 @@
 
 Strict-typed Python superset (`.pys` / `.py`), transitive `@pure`/`@allow` capability checker, selective C++20 / C-API compiler, and cross-OS sandbox — powered by the built-in **`sabik lsp`** language server.
 
-![Sabik Editor Demo](media/demo.gif)
+![Sabik Editor Demo](https://raw.githubusercontent.com/xarhang/sabik/main/editors/vscode/media/demo.gif)
 
 ---
 
@@ -87,7 +87,7 @@ If `sabik` is installed inside a virtual environment or custom location not on `
 ## Other Editors & Resources
 
 - **Zed Editor (Rust-WASM):** See [`editors/zed/`](https://github.com/xarhang/sabik/tree/main/editors/zed) (`zed: install dev extension`).
-- **Documentation:** [xarhang.github.io/sabik](https://xarhang.github.io/sabik/) · **Source & Issues:** [github.com/xarhang/sabik](https://github.com/xarhang/sabik) · **Changelog:** [CHANGELOG.md](./CHANGELOG.md)
+- **Documentation:** [xarhang.github.io/sabik](https://xarhang.github.io/sabik/) · **Source & Issues:** [github.com/xarhang/sabik](https://github.com/xarhang/sabik) · **Changelog:** [CHANGELOG.md](https://github.com/xarhang/sabik/blob/main/editors/vscode/CHANGELOG.md)
 - **Local Dev Symlink:** `ln -s "$(pwd)/editors/vscode" ~/.vscode/extensions/sabik-vscode-0.2.2`
 
 ## Publishing (Open VSX & VS Code Marketplace)
