@@ -4,7 +4,7 @@ Provides `.pys` syntax highlighting (`interface`, `i64_array`, `f64_array`, `par
 
 ## Install from Open VSX (Cursor / Antigravity / VSCodium / Windsurf)
 
-Install **`Sabik (.pys)`** (`xarhang.sabik-vscode`) directly from the [Open VSX Registry](https://open-vsx.org/extension/xarhang/sabik-vscode), or search for `Sabik` in your editor's Extensions view.
+Install **`Sabik`** (`xarhang.sabik-vscode`) directly from the [Open VSX Registry](https://open-vsx.org/extension/xarhang/sabik-vscode), or search for `Sabik` in your editor's Extensions view.
 
 ## Install from `.vsix`
 
