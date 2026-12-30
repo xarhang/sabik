@@ -24,7 +24,7 @@ EXT_CONTENT_TYPES = """<?xml version="1.0" encoding="utf-8"?>
 """
 
 
-def build_manifest(pkg: dict, has_license: bool = False) -> str:
+def build_manifest(pkg: dict, has_license: bool = False, icon_rel: str | None = None) -> str:
     publisher = escape(str(pkg["publisher"]))
     name = escape(str(pkg["name"]))
     version = escape(str(pkg["version"]))
@@ -33,6 +33,16 @@ def build_manifest(pkg: dict, has_license: bool = False) -> str:
     categories = ",".join(escape(str(c)) for c in pkg.get("categories", []))
     vscode_engine = escape(str(pkg.get("engines", {}).get("vscode", "^1.85.0")))
     repo_url = "https://github.com/xarhang/sabik"
+    icon_tag = (
+        f"\n    <Icon>extension/{escape(icon_rel)}</Icon>"
+        if icon_rel
+        else ""
+    )
+    icon_asset = (
+        f'\n    <Asset Type="Microsoft.VisualStudio.Services.Icons.Default" Path="extension/{escape(icon_rel)}" Addressable="true" />'
+        if icon_rel
+        else ""
+    )
     license_asset = (
         '\n    <Asset Type="Microsoft.VisualStudio.Services.Content.License" Path="extension/LICENSE" Addressable="true" />'
         if has_license
@@ -45,7 +55,7 @@ def build_manifest(pkg: dict, has_license: bool = False) -> str:
     <DisplayName>{display_name}</DisplayName>
     <Description xml:space="preserve">{description}</Description>
     <Categories>{categories}</Categories>
-    <GalleryFlags>Public</GalleryFlags>
+    <GalleryFlags>Public</GalleryFlags>{icon_tag}
     <Properties>
       <Property Id="Microsoft.VisualStudio.Code.Engine" Value="{vscode_engine}" />
       <Property Id="Microsoft.VisualStudio.Services.Links.Source" Value="{repo_url}" />
@@ -59,7 +69,7 @@ def build_manifest(pkg: dict, has_license: bool = False) -> str:
   <Dependencies />
   <Assets>
     <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true" />
-    <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true" />{license_asset}
+    <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true" />{license_asset}{icon_asset}
   </Assets>
 </PackageManifest>
 """
@@ -89,9 +99,16 @@ def package_vsix(ext_dir: Path, out_target: Path) -> Path:
     )
 
     has_license = (ext_dir / "LICENSE").is_file()
+    raw_icon = pkg.get("icon")
+    icon_rel = None
+    if isinstance(raw_icon, str) and (ext_dir / raw_icon).is_file():
+        icon_rel = Path(raw_icon).as_posix()
     with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("[Content_Types].xml", EXT_CONTENT_TYPES)
-        zf.writestr("extension.vsixmanifest", build_manifest(pkg, has_license=has_license))
+        zf.writestr(
+            "extension.vsixmanifest",
+            build_manifest(pkg, has_license=has_license, icon_rel=icon_rel),
+        )
         for f in files:
             rel = f.relative_to(ext_dir).as_posix()
             zf.write(f, f"extension/{rel}")

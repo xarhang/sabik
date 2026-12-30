@@ -2,8 +2,9 @@
   "name": "sabik-vscode",
   "displayName": "Sabik (.pys)",
   "description": "Syntax highlighting, live diagnostics, and tier/effect hover via `sabik lsp` for Sabik (.pys) files",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "publisher": "xarhang",
+  "icon": "icon.png",
   "license": "MIT",
   "repository": {
     "type": "git",
