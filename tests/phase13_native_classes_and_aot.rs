@@ -673,3 +673,18 @@ print("EXT_ABI_OK", round(s_fn, 3), round(p.x, 3), round(acc, 3), round(s_fake, 
     assert_eq!(sb.stdout.trim(), py_out.trim());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_fuzzer_synthesizes_native_classes_without_false_positives() {
+    let seed = Path::new("fuzz/seeds/codegen_native_tracks.py");
+    let rep = sabik::ai::fuzzer::run_type_directed_fuzzer(seed).expect("run fuzzer");
+    assert_eq!(
+        rep.functions_fuzzed, 3,
+        "Expected sum_x, count_ints, scan_text (skipping untyped dyn_process): {rep:?}"
+    );
+    assert!(
+        rep.failures.is_empty(),
+        "Expected 0 false-positive failures on valid seed, got: {:?}",
+        rep.failures
+    );
+}

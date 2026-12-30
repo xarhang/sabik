@@ -1,6 +1,7 @@
 use crate::backend_py::transformer::emit_runtime_python;
 use crate::frontend::compile_source;
 use crate::frontend::types::PysType;
+use crate::ir::hir::HirClass;
 use crate::project::config::{discover_project, resolve_python_interpreter};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -32,87 +33,157 @@ pub struct FuzzReport {
     pub failures: Vec<FuzzFailure>,
 }
 
-fn boundary_values_for_type(ty: &PysType) -> Vec<String> {
+fn boundary_values_for_type(
+    ty: &PysType,
+    classes: &[HirClass],
+    depth: usize,
+) -> Option<Vec<String>> {
+    if depth >= 4 {
+        return None;
+    }
     match ty {
-        PysType::Int => vec![
+        PysType::Int => Some(vec![
             "0".into(),
             "1".into(),
             "-1".into(),
             "42".into(),
             "1000000".into(),
             "-1000000".into(),
-        ],
-        PysType::Float => vec![
+        ]),
+        PysType::Float => Some(vec![
             "0.0".into(),
             "-0.0".into(),
             "1.0".into(),
             "-1.5".into(),
             "1e-9".into(),
             "1e9".into(),
-        ],
-        PysType::Bool => vec!["True".into(), "False".into()],
-        PysType::Str => vec![
+        ]),
+        PysType::Bool => Some(vec!["True".into(), "False".into()]),
+        PysType::Str => Some(vec![
             "\"\"".into(),
             "\"a\"".into(),
             "\"ພາສາລາວ\"".into(),
             "\"hello\\nworld\"".into(),
-        ],
-        PysType::NoneType => vec!["None".into()],
-        PysType::I64Array => vec!["i64_array([])".into(), "i64_array([0, -1, 7])".into()],
-        PysType::F64Array => vec!["f64_array([])".into(), "f64_array([0.0, -1.5, 2.5])".into()],
+        ]),
+        PysType::Bytes => Some(vec!["b\"\"".into(), "b\"abc\"".into()]),
+        PysType::NoneType => Some(vec!["None".into()]),
+        PysType::I64Array => Some(vec!["i64_array([])".into(), "i64_array([0, -1, 7])".into()]),
+        PysType::F64Array => Some(vec![
+            "f64_array([])".into(),
+            "f64_array([0.0, -1.5, 2.5])".into(),
+        ]),
         PysType::List(inner) => {
-            let elem = boundary_values_for_type(inner)
+            let elem = boundary_values_for_type(inner, classes, depth + 1)?
                 .into_iter()
-                .next()
-                .unwrap_or_else(|| "0".into());
-            vec!["[]".into(), format!("[{elem}]")]
+                .next()?;
+            Some(vec!["[]".into(), format!("[{elem}]")])
+        }
+        PysType::Dict(k, v) => {
+            let kvals = boundary_values_for_type(k, classes, depth + 1)?;
+            let vvals = boundary_values_for_type(v, classes, depth + 1)?;
+            let mut out = vec!["{}".into()];
+            if let (Some(k0), Some(v0)) = (kvals.first(), vvals.first()) {
+                out.push(format!("{{{k0}: {v0}}}"));
+                if let (Some(k1), Some(v1)) = (kvals.get(1), vvals.get(1)) {
+                    out.push(format!("{{{k0}: {v0}, {k1}: {v1}}}"));
+                }
+            }
+            Some(out)
+        }
+        PysType::Tuple(ts) => {
+            let mut elems = Vec::with_capacity(ts.len());
+            for t in ts {
+                let e = boundary_values_for_type(t, classes, depth + 1)?
+                    .into_iter()
+                    .next()?;
+                elems.push(e);
+            }
+            if elems.len() == 1 {
+                Some(vec![format!("({},)", elems[0])])
+            } else {
+                Some(vec![format!("({})", elems.join(", "))])
+            }
         }
         PysType::Union(ts) => {
             let mut vals = Vec::new();
             for t in ts {
-                if let Some(v) = boundary_values_for_type(t).into_iter().next() {
+                if let Some(v) = boundary_values_for_type(t, classes, depth + 1)
+                    .and_then(|vs| vs.into_iter().next())
+                {
                     vals.push(v);
                 }
             }
             if vals.is_empty() {
-                vals.push("None".into());
+                None
+            } else {
+                Some(vals)
             }
-            vals
         }
         PysType::Object(shape) => {
-            let fields: Vec<String> = shape
-                .fields
+            let mut fields = Vec::with_capacity(shape.fields.len());
+            for f in &shape.fields {
+                let v = boundary_values_for_type(&f.ty, classes, depth + 1)?
+                    .into_iter()
+                    .next()?;
+                fields.push(format!("{:?}: {}", f.name, v));
+            }
+            Some(vec![format!("{{{}}}", fields.join(", "))])
+        }
+        PysType::Class(cname) => {
+            let hc = classes.iter().find(|c| &c.name == cname)?;
+            let ctor_param_tys: Vec<PysType> =
+                if let Some(init) = hc.methods.iter().find(|m| m.name == "__init__") {
+                    init.sig
+                        .params
+                        .iter()
+                        .skip(1)
+                        .map(|p| p.ty.clone())
+                        .collect()
+                } else if hc.is_dataclass {
+                    hc.fields.iter().map(|f| f.ty.clone()).collect()
+                } else if hc.fields.iter().all(|f| f.has_default) {
+                    Vec::new()
+                } else {
+                    return None;
+                };
+            let mut per_param = Vec::with_capacity(ctor_param_tys.len());
+            for pt in &ctor_param_tys {
+                per_param.push(boundary_values_for_type(pt, classes, depth + 1)?);
+            }
+            if per_param.is_empty() {
+                return Some(vec![format!("{cname}()")]);
+            }
+            let c0: Vec<String> = per_param.iter().map(|vs| vs[0].clone()).collect();
+            let c1: Vec<String> = per_param
                 .iter()
-                .map(|f| {
-                    let v = boundary_values_for_type(&f.ty)
-                        .into_iter()
-                        .next()
-                        .unwrap_or_else(|| "None".into());
-                    format!("{:?}: {}", f.name, v)
-                })
+                .map(|vs| vs.get(1).unwrap_or(&vs[0]).clone())
                 .collect();
-            vec![format!("{{{}}}", fields.join(", "))]
+            let mut out = vec![format!("{cname}({})", c0.join(", "))];
+            if c1 != c0 {
+                out.push(format!("{cname}({})", c1.join(", ")));
+            }
+            Some(out)
         }
         PysType::Literal(vals) => {
-            let mut out: Vec<String> = vals.iter().map(|v| v.python_repr()).collect();
-            if out.is_empty() {
-                out.push("None".into());
+            if vals.is_empty() {
+                None
+            } else {
+                Some(vals.iter().map(|v| v.python_repr()).collect())
             }
-            out
         }
-        PysType::NewType(_, base) => boundary_values_for_type(base),
+        PysType::NewType(_, base) => boundary_values_for_type(base, classes, depth + 1),
         PysType::VarTuple(inner) => {
-            let elem = boundary_values_for_type(inner)
+            let elem = boundary_values_for_type(inner, classes, depth + 1)?
                 .into_iter()
-                .next()
-                .unwrap_or_else(|| "0".into());
-            vec![
+                .next()?;
+            Some(vec![
                 "()".into(),
                 format!("({elem},)"),
                 format!("({elem}, {elem})"),
-            ]
+            ])
         }
-        _ => vec!["None".into()],
+        PysType::Any | PysType::Unknown | PysType::TypeVar(_) | PysType::Callable { .. } => None,
+        _ => None,
     }
 }
 
@@ -158,13 +229,13 @@ def _eq(a, b):
         return True
     return a == b
 try:
-    _pr = _py_ns[{fn_json}]({inputs})
+    _pr = _py_ns[{fn_json}](*eval({args_tuple:?}, _py_ns))
     _pe = None
 except Exception as _e:
     _pr = None
     _pe = type(_e).__name__
 try:
-    _nr = _nat_ns[{fn_json}]({inputs})
+    _nr = _nat_ns[{fn_json}](*eval({args_tuple:?}, _nat_ns))
     _ne = None
 except Exception as _e:
     _nr = None
@@ -176,7 +247,7 @@ if _pe != _ne or (_pe is None and not _eq(_pr, _nr)):
 print("POC_NOT_REPRODUCED")
 sys.exit(1)
 "#,
-            inputs = cand.inputs
+            args_tuple = format!("({},)", cand.inputs)
         )
     } else {
         format!(
@@ -338,13 +409,16 @@ pub fn run_type_directed_fuzzer_with_poc(
         if !is_pure {
             continue;
         }
-        functions_fuzzed += 1;
-        let param_vecs: Vec<Vec<String>> = hf
+        let param_vecs: Option<Vec<Vec<String>>> = hf
             .sig
             .params
             .iter()
-            .map(|p| boundary_values_for_type(&p.ty))
+            .map(|p| boundary_values_for_type(&p.ty, &hir.classes, 0))
             .collect();
+        let Some(param_vecs) = param_vecs else {
+            continue;
+        };
+        functions_fuzzed += 1;
         let max_len = param_vecs.iter().map(|v| v.len()).max().unwrap_or(1);
 
         // Generate deterministic zipped + diagonal edge-case vectors (capped per function for <50ms speed)
@@ -413,8 +487,9 @@ pub fn run_type_directed_fuzzer_with_poc(
             native_py
         );
         for (fname, args_str) in &diff_checks {
+            let args_tup = format!("({args_str},)");
             diff_script.push_str(&format!(
-                "try:\n    _pr = _py_ns[{fname:?}]({args_str}); _pe = None\nexcept Exception as _e:\n    _pr = None; _pe = type(_e).__name__\ntry:\n    _nr = _nat_ns[{fname:?}]({args_str}); _ne = None\nexcept Exception as _e:\n    _nr = None; _ne = type(_e).__name__\nif _pe != _ne or (_pe is None and not _eq(_pr, _nr)):\n    _diff_fails.append({{\"function\": {fname:?}, \"inputs\": {args_str:?}, \"error\": f\"Differential mismatch: py=({{_pr!r}}, {{_pe}}) vs native=({{_nr!r}}, {{_ne}})\"}})\n"
+                "try:\n    _pr = _py_ns[{fname:?}](*eval({args_tup:?}, _py_ns)); _pe = None\nexcept Exception as _e:\n    _pr = None; _pe = type(_e).__name__\ntry:\n    _nr = _nat_ns[{fname:?}](*eval({args_tup:?}, _nat_ns)); _ne = None\nexcept Exception as _e:\n    _nr = None; _ne = type(_e).__name__\nif _pe != _ne or (_pe is None and not _eq(_pr, _nr)):\n    _diff_fails.append({{\"function\": {fname:?}, \"inputs\": {args_str:?}, \"error\": f\"Differential mismatch: py=({{_pr!r}}, {{_pe}}) vs native=({{_nr!r}}, {{_ne}})\"}})\n"
             ));
         }
         diff_script.push_str("print('__PYS_DIFF__' + _fjson.dumps(_diff_fails))\n");
