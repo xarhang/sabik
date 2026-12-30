@@ -5,6 +5,22 @@
   "version": "0.2.2",
   "publisher": "xarhang",
   "icon": "icon.png",
+  "galleryBanner": {
+    "color": "#090d16",
+    "theme": "dark"
+  },
+  "keywords": [
+    "python",
+    "sabik",
+    "pys",
+    "type-checker",
+    "lsp",
+    "compiler",
+    "cpp",
+    "sandbox",
+    "mcp",
+    "ai"
+  ],
   "license": "MIT",
   "repository": {
     "type": "git",

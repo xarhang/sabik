@@ -20,11 +20,17 @@ EXT_CONTENT_TYPES = """<?xml version="1.0" encoding="utf-8"?>
   <Default Extension=".vsixmanifest" ContentType="text/xml" />
   <Default Extension=".svg" ContentType="image/svg+xml" />
   <Default Extension=".png" ContentType="image/png" />
+  <Default Extension=".gif" ContentType="image/gif" />
 </Types>
 """
 
 
-def build_manifest(pkg: dict, has_license: bool = False, icon_rel: str | None = None) -> str:
+def build_manifest(
+    pkg: dict,
+    has_license: bool = False,
+    has_changelog: bool = False,
+    icon_rel: str | None = None,
+) -> str:
     publisher = escape(str(pkg["publisher"]))
     name = escape(str(pkg["name"]))
     version = escape(str(pkg["version"]))
@@ -33,6 +39,12 @@ def build_manifest(pkg: dict, has_license: bool = False, icon_rel: str | None = 
     categories = ",".join(escape(str(c)) for c in pkg.get("categories", []))
     vscode_engine = escape(str(pkg.get("engines", {}).get("vscode", "^1.85.0")))
     repo_url = "https://github.com/xarhang/sabik"
+    banner = pkg.get("galleryBanner") if isinstance(pkg.get("galleryBanner"), dict) else {}
+    branding_props = ""
+    if banner.get("color"):
+        branding_props += f'\n      <Property Id="Microsoft.VisualStudio.Services.Branding.Color" Value="{escape(str(banner["color"]))}" />'
+    if banner.get("theme"):
+        branding_props += f'\n      <Property Id="Microsoft.VisualStudio.Services.Branding.Theme" Value="{escape(str(banner["theme"]))}" />'
     icon_tag = (
         f"\n    <Icon>extension/{escape(icon_rel)}</Icon>"
         if icon_rel
@@ -48,6 +60,11 @@ def build_manifest(pkg: dict, has_license: bool = False, icon_rel: str | None = 
         if has_license
         else ""
     )
+    changelog_asset = (
+        '\n    <Asset Type="Microsoft.VisualStudio.Services.Content.Changelog" Path="extension/CHANGELOG.md" Addressable="true" />'
+        if has_changelog
+        else ""
+    )
     return f"""<?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
   <Metadata>
@@ -57,7 +74,7 @@ def build_manifest(pkg: dict, has_license: bool = False, icon_rel: str | None = 
     <Categories>{categories}</Categories>
     <GalleryFlags>Public</GalleryFlags>{icon_tag}
     <Properties>
-      <Property Id="Microsoft.VisualStudio.Code.Engine" Value="{vscode_engine}" />
+      <Property Id="Microsoft.VisualStudio.Code.Engine" Value="{vscode_engine}" />{branding_props}
       <Property Id="Microsoft.VisualStudio.Services.Links.Source" Value="{repo_url}" />
       <Property Id="Microsoft.VisualStudio.Services.Links.GitHub" Value="{repo_url}" />
       <Property Id="Microsoft.VisualStudio.Services.Links.Support" Value="{repo_url}/issues" />
@@ -69,7 +86,7 @@ def build_manifest(pkg: dict, has_license: bool = False, icon_rel: str | None = 
   <Dependencies />
   <Assets>
     <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true" />
-    <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true" />{license_asset}{icon_asset}
+    <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true" />{changelog_asset}{license_asset}{icon_asset}
   </Assets>
 </PackageManifest>
 """
@@ -99,6 +116,7 @@ def package_vsix(ext_dir: Path, out_target: Path) -> Path:
     )
 
     has_license = (ext_dir / "LICENSE").is_file()
+    has_changelog = (ext_dir / "CHANGELOG.md").is_file()
     raw_icon = pkg.get("icon")
     icon_rel = None
     if isinstance(raw_icon, str) and (ext_dir / raw_icon).is_file():
@@ -107,7 +125,12 @@ def package_vsix(ext_dir: Path, out_target: Path) -> Path:
         zf.writestr("[Content_Types].xml", EXT_CONTENT_TYPES)
         zf.writestr(
             "extension.vsixmanifest",
-            build_manifest(pkg, has_license=has_license, icon_rel=icon_rel),
+            build_manifest(
+                pkg,
+                has_license=has_license,
+                has_changelog=has_changelog,
+                icon_rel=icon_rel,
+            ),
         )
         for f in files:
             rel = f.relative_to(ext_dir).as_posix()
