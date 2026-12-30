@@ -286,21 +286,17 @@ def _pys_list_to_slice(obj, slice_cls, expected_kind):
             out.push_str(&format!(
                 "def _pys_wrap_cls_{cls_id}(_fb_cls, _g):\n    try:\n        import importlib.util as _iu\n        _sp = _iu.spec_from_file_location({mod_name:?}, {so_str:?})\n        if _sp is not None and _sp.loader is not None:\n            _mod = _iu.module_from_spec(_sp)\n            _sp.loader.exec_module(_mod)\n            _nc = getattr(_mod, {class_name:?})\n"
             ));
-            if uncompiled_methods.is_empty() {
-                out.push_str(&format!("            try:\n                _nc.__module__ = _fb_cls.__module__\n                _nc.__doc__ = _fb_cls.__doc__\n            except (TypeError, AttributeError):\n                pass\n            _g[{reg_key:?}] = _nc\n            return _nc\n"));
-            } else {
-                let names_lit = format!(
-                    "({})",
-                    uncompiled_methods
-                        .iter()
-                        .map(|m| format!("{m:?},"))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                );
-                out.push_str(&format!(
-                    "            class _SabikCls(_nc):\n                __slots__ = ()\n            for _mn in {names_lit}:\n                if _mn in _fb_cls.__dict__:\n                    setattr(_SabikCls, _mn, _fb_cls.__dict__[_mn])\n            _SabikCls.__name__ = _fb_cls.__name__\n            _SabikCls.__qualname__ = _fb_cls.__qualname__\n            _SabikCls.__module__ = _fb_cls.__module__\n            _SabikCls.__doc__ = _fb_cls.__doc__\n            _g[{reg_key:?}] = _SabikCls\n            return _SabikCls\n"
-                ));
-            }
+            let uncompiled_lit = format!(
+                "({})",
+                uncompiled_methods
+                    .iter()
+                    .map(|m| format!("{m:?},"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+            out.push_str(&format!(
+                "            _is_dc = '__dataclass_fields__' in _fb_cls.__dict__\n            _extra_names = list({uncompiled_lit})\n            if _is_dc:\n                _extra_names.extend(('__repr__', '__eq__', '__match_args__', '__dataclass_fields__', '__dataclass_params__'))\n            if not _extra_names:\n                try:\n                    _nc.__module__ = _fb_cls.__module__\n                    _nc.__doc__ = _fb_cls.__doc__\n                except (TypeError, AttributeError):\n                    pass\n                _g[{reg_key:?}] = _nc\n                return _nc\n            class _SabikCls(_nc):\n                __slots__ = ()\n            for _mn in _extra_names:\n                if _mn in _fb_cls.__dict__:\n                    setattr(_SabikCls, _mn, _fb_cls.__dict__[_mn])\n            _SabikCls.__name__ = _fb_cls.__name__\n            _SabikCls.__qualname__ = _fb_cls.__qualname__\n            _SabikCls.__module__ = _fb_cls.__module__\n            _SabikCls.__doc__ = _fb_cls.__doc__\n            _g[{reg_key:?}] = _SabikCls\n            return _SabikCls\n"
+            ));
             out.push_str("    except (ImportError, OSError, AttributeError):\n        pass\n    return _fb_cls\n");
             explicit_bind_lines.push((
                 class_name.clone(),
@@ -746,6 +742,81 @@ def _pys_list_to_slice(obj, slice_cls, expected_kind):
     }
 }
 
+/// Return the 0-based line index immediately after the last `from __future__ import ...`
+/// statement in the file prologue (skipping blank lines, `#` comments, and an optional
+/// single-line or multi-line module docstring). Returns `0` when there are no `__future__` imports.
+fn find_future_prologue_end(lines: &[String]) -> usize {
+    let mut i = 0;
+    let mut seen_docstring = false;
+    let mut last_future_end: Option<usize> = None;
+
+    while i < lines.len() {
+        let trimmed = lines[i].trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            i += 1;
+            continue;
+        }
+        if !seen_docstring
+            && (trimmed.starts_with("\"\"\"")
+                || trimmed.starts_with("'''")
+                || trimmed.starts_with("r\"\"\"")
+                || trimmed.starts_with("r'''")
+                || trimmed.starts_with("R\"\"\"")
+                || trimmed.starts_with("R'''"))
+        {
+            let rest = if trimmed.starts_with('r') || trimmed.starts_with('R') {
+                &trimmed[1..]
+            } else {
+                trimmed
+            };
+            let quote = &rest[..3];
+            let after_open = &rest[3..];
+            if after_open.contains(quote) {
+                seen_docstring = true;
+                i += 1;
+                continue;
+            }
+            i += 1;
+            while i < lines.len() {
+                if lines[i].contains(quote) {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            seen_docstring = true;
+            continue;
+        }
+        if trimmed.starts_with("from __future__ import") {
+            let mut paren_depth: isize = 0;
+            for ch in trimmed.chars() {
+                if ch == '(' {
+                    paren_depth += 1;
+                } else if ch == ')' {
+                    paren_depth -= 1;
+                }
+            }
+            i += 1;
+            while paren_depth > 0 && i < lines.len() {
+                for ch in lines[i].chars() {
+                    if ch == '(' {
+                        paren_depth += 1;
+                    } else if ch == ')' {
+                        paren_depth -= 1;
+                    }
+                }
+                i += 1;
+            }
+            last_future_end = Some(i);
+            seen_docstring = true;
+            continue;
+        }
+        break;
+    }
+
+    last_future_end.unwrap_or(0)
+}
+
 /// Merge generated native ctypes bridge header, post-`def`/`class` bindings, and top-level
 /// loop replacements into transformed Python while updating the `SourceMap` generated-line
 /// coordinates so traceback line numbers stay exact.
@@ -761,25 +832,14 @@ pub fn merge_native_bridge_into_python(
         );
     }
 
-    let has_future = transformed
+    let mut lines: Vec<String> = transformed
         .python_source
-        .starts_with("from __future__ import annotations\n");
-    let body_no_future = transformed
-        .python_source
-        .strip_prefix("from __future__ import annotations\n")
-        .unwrap_or(&transformed.python_source);
-
-    let mut merged = String::new();
-    if has_future {
-        merged.push_str("from __future__ import annotations\n");
-    }
-    merged.push_str(&bridge.header_code);
+        .lines()
+        .map(|l| l.to_string())
+        .collect();
+    let bridge_insert_idx = find_future_prologue_end(&lines);
     let bridge_header_lines = bridge.header_code.bytes().filter(|&b| b == b'\n').count();
-
-    let mut lines: Vec<String> = body_no_future.lines().map(|l| l.to_string()).collect();
-    let header_offset = transformed
-        .header_line_count
-        .saturating_sub(usize::from(has_future));
+    let header_offset = transformed.header_line_count;
 
     // Collect unified edits: either a 0-line insertion (end_idx < start_idx) or a line-range replacement
     enum BodyEdit {
@@ -892,26 +952,32 @@ pub fn merge_native_bridge_into_python(
         }
     }
 
-    merged.push_str(&lines.join("\n"));
-    if !merged.ends_with('\n') {
+    let mut merged = String::new();
+    for line in &lines[..bridge_insert_idx] {
+        merged.push_str(line);
+        merged.push('\n');
+    }
+    merged.push_str(&bridge.header_code);
+    for line in &lines[bridge_insert_idx..] {
+        merged.push_str(line);
         merged.push('\n');
     }
 
     let mut updated_sm = transformed.source_map.clone();
-    let pre_insert_line_shift = bridge_header_lines;
-    let body_start_line_1based = transformed.header_line_count + 1;
     let orig_lines = updated_sm.line_count();
     for orig_line in 1..=orig_lines {
-        let old_gen_line = transformed.header_line_count + orig_line;
-        let body_idx_0based = old_gen_line - body_start_line_1based;
-        let target_pos = header_offset + body_idx_0based;
-        let delta: isize = shifts
+        let orig_idx = transformed.header_line_count + orig_line - 1;
+        let bridge_shift = if bridge_insert_idx <= orig_idx {
+            bridge_header_lines as isize
+        } else {
+            0
+        };
+        let body_delta: isize = shifts
             .iter()
-            .filter(|(pos, _)| *pos <= target_pos)
+            .filter(|(pos, _)| *pos <= orig_idx)
             .map(|(_, d)| *d)
             .sum();
-        let new_gen_line =
-            (old_gen_line as isize + pre_insert_line_shift as isize + delta).max(1) as usize;
+        let new_gen_line = (orig_idx as isize + 1 + bridge_shift + body_delta).max(1) as usize;
         updated_sm.record_generated_line(new_gen_line, orig_line);
     }
 

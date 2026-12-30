@@ -744,3 +744,204 @@ fn cli_fuzzer_synthesizes_native_classes_without_false_positives() {
         rep.failures
     );
 }
+
+#[test]
+fn regression_selfobj_refcounts_and_dataclass_dunders() {
+    let dir = temp_dir("reg_selfobj_dc");
+    let script = dir.join("selfobj_dc.py");
+    let has_capi = has_python_headers();
+    let src = r#"from __future__ import annotations
+from dataclasses import asdict, dataclass, is_dataclass
+import sys
+
+class Vec:
+    x: float
+    y: float
+
+    def __init__(self, x: float, y: float) -> None:
+        self.x = x
+        self.y = y
+
+    def __repr__(self) -> str:
+        return f"Vec({self.x}, {self.y})"
+
+    def __eq__(self, o: object) -> bool:
+        return isinstance(o, Vec) and self.x == o.x and self.y == o.y
+
+    def __add__(self, o: Vec) -> Vec:
+        return Vec(self.x + o.x, self.y + o.y)
+
+    def me(self) -> Vec:
+        return self
+
+    def pick(self, other: Vec, take_self: bool) -> Vec:
+        return self if take_self else other
+
+    def scaled(self, k: float) -> Vec:
+        return Vec(self.x * k, self.y * k)
+
+    def double_scaled(self, k: float) -> Vec:
+        return self.scaled(k)
+
+@dataclass
+class Box:
+    n: int = 1
+    tag: str = "init"
+
+a = Vec(1.0, 2.0)
+b = Vec(3.0, 4.0)
+assert (a + b) == Vec(4.0, 6.0)
+assert repr(a + b) == "Vec(4.0, 6.0)"
+assert a.me() is a
+assert a.me() is a
+assert a.pick(b, True) is a
+assert a.pick(b, False) is b
+assert repr(a.double_scaled(2.0)) == "Vec(2.0, 4.0)"
+
+r_a = sys.getrefcount(a)
+r_b = sys.getrefcount(b)
+for _ in range(1500):
+    _ = a.me()
+    _ = a.pick(b, True)
+    _ = a.pick(b, False)
+    _ = a.double_scaled(1.5)
+assert sys.getrefcount(a) == r_a, (sys.getrefcount(a), r_a)
+assert sys.getrefcount(b) == r_b, (sys.getrefcount(b), r_b)
+assert a.x == 1.0 and b.y == 4.0
+
+b1 = Box(7, "ok")
+b2 = Box(7, "ok")
+b3 = Box(8, "ok")
+assert b1 == b2
+assert b1 != b3
+assert repr(b1) == "Box(n=7, tag='ok')", repr(b1)
+assert is_dataclass(b1)
+assert asdict(b1) == {"n": 7, "tag": "ok"}
+
+if len(sys.argv) > 1 and sys.argv[1] == "--expect-native":
+    assert not hasattr(a, "__dict__"), "Vec should have zero __dict__"
+    assert not hasattr(b1, "__dict__"), "Box dataclass should have zero __dict__"
+
+print("SELFOBJ_DC_OK", repr(a + b), repr(b1))
+"#;
+    std::fs::write(&script, src).unwrap();
+
+    let comp = compile_source(&script, src, false);
+    let regions = generate_cpp_regions(
+        comp.hir.as_ref().unwrap(),
+        comp.analysis.as_ref().unwrap(),
+        src,
+        &comp.lowered_parse_source,
+    );
+    assert_regions_werror_clean("reg_selfobj_dc", &regions);
+
+    let (py_rc, py_out, py_err) = run_python3(&script, None);
+    assert_eq!(py_rc, 0, "python3 failed: {py_err}");
+    let sb_args: Vec<String> = if has_capi {
+        vec!["--expect-native".to_string()]
+    } else {
+        vec![]
+    };
+    let sb = execute_file(&script, &sb_args, false).unwrap();
+    assert_eq!(
+        sb.exit_code, 0,
+        "sabik failed:\nstdout={}\nstderr={}",
+        sb.stdout, sb.stderr
+    );
+    assert_eq!(sb.stdout.trim(), py_out.trim());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn regression_future_annotations_prologue_offsets_and_sourcemap() {
+    let dir = temp_dir("reg_future");
+    let has_capi = has_python_headers();
+
+    // Case 1: `from __future__ import annotations` at line 1, NO blank line after class, + top-level loop
+    let s1 = dir.join("future_direct.py");
+    let src1 = r#"from __future__ import annotations
+import sys
+class V:
+    x: float
+    y: float
+    def __init__(self, x: float, y: float) -> None:
+        self.x = x
+        self.y = y
+    def me(self) -> V:
+        return self
+a = V(1.0, 2.0)
+assert a.me() is a
+if len(sys.argv) > 1 and sys.argv[1] == "--expect-native":
+    assert not hasattr(a, "__dict__"), "class V must bind right after class body (no off-by-1)"
+tot = 0
+for i in range(2000):
+    tot += i * 2
+print("F1_OK", tot, a.x)
+"#;
+    std::fs::write(&s1, src1).unwrap();
+    let (py_rc1, py_out1, py_err1) = run_python3(&s1, None);
+    assert_eq!(py_rc1, 0, "python3 s1 failed: {py_err1}");
+    let sb1_args: Vec<String> = if has_capi {
+        vec!["--expect-native".to_string()]
+    } else {
+        vec![]
+    };
+    let sb1 = execute_file(&s1, &sb1_args, false).unwrap();
+    assert_eq!(
+        sb1.exit_code, 0,
+        "sabik s1 failed:\nstdout={}\nstderr={}",
+        sb1.stdout, sb1.stderr
+    );
+    assert_eq!(sb1.stdout.trim(), py_out1.trim());
+
+    // Case 2: leading comment + multi-line docstring before `from __future__ import annotations`
+    let s2 = dir.join("future_after_doc.py");
+    let src2 = r#"# leading comment
+"""Module docstring
+spanning two lines.
+"""
+from __future__ import annotations
+
+def sum_to(n: int) -> int:
+    s: int = 0
+    for i in range(n):
+        s += i
+    return s
+
+tot = 0
+for i in range(2000):
+    tot += i
+print("F2_OK", sum_to(100), tot)
+"#;
+    std::fs::write(&s2, src2).unwrap();
+    let (py_rc2, py_out2, py_err2) = run_python3(&s2, None);
+    assert_eq!(py_rc2, 0, "python3 s2 failed: {py_err2}");
+    let sb2 = execute_file(&s2, &[], false).unwrap();
+    assert_eq!(
+        sb2.exit_code, 0,
+        "sabik s2 failed:\nstdout={}\nstderr={}",
+        sb2.stdout, sb2.stderr
+    );
+    assert_eq!(sb2.stdout.trim(), py_out2.trim());
+
+    // Case 3: exact SourceMap traceback line after prologue + outlined top-level loop
+    let s3 = dir.join("future_err.py");
+    let src3 = r#"# header
+"""Doc."""
+from __future__ import annotations
+tot = 0
+for i in range(2000):
+    tot += i
+raise RuntimeError("boom_future")
+"#;
+    std::fs::write(&s3, src3).unwrap();
+    let e3 = execute_file(&s3, &[], false).unwrap();
+    assert_eq!(e3.exit_code, 1);
+    assert!(
+        e3.stderr.contains(", line 7"),
+        "Expected traceback mapped back to line 7, got:\n{}",
+        e3.stderr
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

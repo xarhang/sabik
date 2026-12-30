@@ -363,6 +363,13 @@ impl<'a> MethodEmitter<'a> {
                             ));
                             return;
                         }
+                        if let Some(call_code) = self.emit_direct_self_sibling_call(v) {
+                            out.push_str(&format!(
+                                "{pad}{}* _ret_obj = {call_code};\n{pad}if (_pys_trap->status != PYS_OK || _ret_obj == nullptr) return nullptr;\n{pad}return _ret_obj;\n",
+                                self.struct_name
+                            ));
+                            return;
+                        }
                     }
                     let Some((code, val_ty)) = self.emit_expr(v) else {
                         self.ok = false;
@@ -373,22 +380,23 @@ impl<'a> MethodEmitter<'a> {
                             self.ok = false;
                             return;
                         }
-                    } else if !val_ty.is_scalar() {
-                        self.ok = false;
-                        return;
-                    }
-                    let cast = if self.ret_ty == ClsValTy::SelfObj {
-                        code
+                        out.push_str(&format!(
+                            "{pad}auto _ret_v = ({code});\n{pad}if (_pys_trap->status != PYS_OK) return nullptr;\n{pad}if (_ret_v != nullptr) Py_INCREF(reinterpret_cast<PyObject*>(_ret_v));\n{pad}return _ret_v;\n"
+                        ));
                     } else {
-                        format!(
+                        if !val_ty.is_scalar() {
+                            self.ok = false;
+                            return;
+                        }
+                        let cast = format!(
                             "static_cast<{}>({code})",
                             self.ret_ty.c_type(self.struct_name)
-                        )
-                    };
-                    out.push_str(&format!(
-                        "{pad}auto _ret_v = ({cast});\n{pad}if (_pys_trap->status != PYS_OK) {}\n{pad}return _ret_v;\n",
-                        self.trap_ret()
-                    ));
+                        );
+                        out.push_str(&format!(
+                            "{pad}auto _ret_v = ({cast});\n{pad}if (_pys_trap->status != PYS_OK) {}\n{pad}return _ret_v;\n",
+                            self.trap_ret()
+                        ));
+                    }
                 } else {
                     out.push_str(&format!("{pad}return;\n"));
                 }
@@ -687,6 +695,53 @@ impl<'a> MethodEmitter<'a> {
         Some((obj_c, f))
     }
 
+    fn emit_direct_self_sibling_call(&mut self, expr: &Expr) -> Option<String> {
+        let Expr::Call(c) = expr else {
+            return None;
+        };
+        if !c.arguments.keywords.is_empty() {
+            return None;
+        }
+        let Expr::Attribute(attr) = c.func.as_ref() else {
+            return None;
+        };
+        let Expr::Name(n) = attr.value.as_ref() else {
+            return None;
+        };
+        if !((n.id.as_str() == "self" && !self.is_static)
+            || matches!(self.vars.get(n.id.as_str()), Some(ClsValTy::SelfObj)))
+        {
+            return None;
+        }
+        let (ptys, ret_ty, is_st) = self.sibling_methods.get(attr.attr.as_str())?.clone();
+        if is_st || ret_ty != ClsValTy::SelfObj || c.arguments.args.len() != ptys.len() {
+            return None;
+        }
+        let mut cargs = Vec::with_capacity(ptys.len() + 2);
+        cargs.push(if n.id.as_str() == "self" {
+            "_self".to_string()
+        } else {
+            cpp_ident(n.id.as_str())
+        });
+        for (i, a) in c.arguments.args.iter().enumerate() {
+            let (ac, at) = self.emit_expr(a)?;
+            if ptys[i] == ClsValTy::SelfObj {
+                if at != ClsValTy::SelfObj {
+                    return None;
+                }
+            } else if !at.is_scalar() {
+                return None;
+            }
+            cargs.push(ac);
+        }
+        cargs.push("_pys_trap".to_string());
+        Some(format!(
+            "_sabik_m_{}({})",
+            cpp_ident(attr.attr.as_str()),
+            cargs.join(", ")
+        ))
+    }
+
     fn emit_self_ctor(&mut self, expr: &Expr) -> Option<String> {
         let Expr::Call(c) = expr else {
             return None;
@@ -862,9 +917,15 @@ impl<'a> MethodEmitter<'a> {
                             || matches!(self.vars.get(n.id.as_str()), Some(ClsValTy::SelfObj))
                         {
                             if let Some((ptys, ret_ty, is_st)) =
-                                self.sibling_methods.get(attr.attr.as_str())
+                                self.sibling_methods.get(attr.attr.as_str()).cloned()
                             {
-                                if *is_st || c.arguments.args.len() != ptys.len() {
+                                // Reject SelfObj-returning sibling calls inside general expressions
+                                // so owned (+1) references can never leak; return-position calls are
+                                // handled by `emit_direct_self_sibling_call`.
+                                if is_st
+                                    || ret_ty == ClsValTy::SelfObj
+                                    || c.arguments.args.len() != ptys.len()
+                                {
                                     return None;
                                 }
                                 let mut cargs = Vec::with_capacity(ptys.len() + 2);
@@ -873,8 +934,15 @@ impl<'a> MethodEmitter<'a> {
                                 } else {
                                     cpp_ident(n.id.as_str())
                                 });
-                                for a in &c.arguments.args {
-                                    let (ac, _) = self.emit_expr(a)?;
+                                for (i, a) in c.arguments.args.iter().enumerate() {
+                                    let (ac, at) = self.emit_expr(a)?;
+                                    if ptys[i] == ClsValTy::SelfObj {
+                                        if at != ClsValTy::SelfObj {
+                                            return None;
+                                        }
+                                    } else if !at.is_scalar() {
+                                        return None;
+                                    }
                                     cargs.push(ac);
                                 }
                                 cargs.push("_pys_trap".to_string());
@@ -884,7 +952,7 @@ impl<'a> MethodEmitter<'a> {
                                         cpp_ident(attr.attr.as_str()),
                                         cargs.join(", ")
                                     ),
-                                    ret_ty.clone(),
+                                    ret_ty,
                                 ));
                             }
                         }

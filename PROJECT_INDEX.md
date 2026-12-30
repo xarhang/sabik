@@ -107,12 +107,12 @@ sha256sum PLAN.md Cargo.toml build.rs README.md llms.txt src/*.rs src/**/*.rs ex
 | `.github/ISSUE_TEMPLATE/feature_request.md` | P4 | `verified` | 21 | `f5adcfd3d982` | Feature request template |
 | `.github/pull_request_template.md` | P4 | `verified` | 12 | `c9782f4a2cf8` | Pull request verification checklist |
 | `docs/language-guide.md` | P4 | `verified` | 151 | `—` | User guide for `.pys` syntax, dogfood fixes, C++20 `bytes`/`list`/`tuple` returns & `ListComp`, 12-capability LSP |
-| `docs/cli-reference.md` | P4 | `verified` | 140 | `—` | Complete reference for all 18 `sabik` CLI subcommands (incl. cross-OS AppContainer/Job/Seatbelt sandbox, `--format sarif`, `audit`, `migrate`, 12-capability LSP) |
+| `docs/cli-reference.md` | P4 | `verified` | 153 | `—` | Complete reference for all 19 `sabik` CLI subcommands (incl. `optimize-deps`, `--opt-deps`, cross-OS AppContainer/Job/Seatbelt sandbox, `--format sarif`, `audit`, `migrate`, 12-capability LSP) |
 | `docs/error-codes.md` | P4 | `verified` | 18 | `5fcd652d529e` | Reference table for diagnostics `E001`–`E012` |
 | `context7.json` | P4 | `verified` | 22 | `—` | Context7 indexing schema (`docs`, `examples`, rules) |
 | `site/og-image.png` | P4 | `verified` | — | `—` | 1200×630 Open Graph / Twitter social preview image |
 | `site/index.html` | P4 | `verified` | 586 | `—` | Sabik GitHub Pages landing page (`v0.1.3`) with `og:image`, Shared-HIR positioning & fresh synced benchmarks |
-| `site/docs/index.html` | P4 | `verified` | 653 | `—` | Searchable Sabik docs portal (`v0.1.3`, 11 dense sections, `og:image`, 18 CLI commands, C++20 `v16` owned returns, 12-capability LSP & `E001`–`E012`) |
+| `site/docs/index.html` | P4 | `verified` | 660 | `—` | Searchable Sabik docs portal (`v0.1.3`, 11 dense sections, `og:image`, 19 CLI commands, Tracks 1–5 native codegen/AOT, 12-capability LSP & `E001`–`E012`) |
 | `site/assets/style.css` | P4 | `verified` | 1183 | `f682699796ef` | Dark-first + light developer design system, frosted header, IDE code window chrome, token palette, scroll reveal & command palette |
 | `site/assets/app.js` | P4 | `verified` | 503 | `fefe5d6afbca` | Deterministic single-pass highlighter (`pys`/`py`/`cpp`/`bash`/`json`), showcase tabs, animated bars, `IntersectionObserver` & `Cmd+K` search |
 | `site/assets/favicon.svg` | P4 | `verified` | 17 | `299e6a215ccb` | Crisp geometric `pys` SVG icon |
@@ -141,7 +141,7 @@ sha256sum PLAN.md Cargo.toml build.rs README.md llms.txt src/*.rs src/**/*.rs ex
 | `src/frontend/preprocessor.rs` | P1A | `verified` | 131 | `9d0a4cd4fa31` | Lexer-verified 0-byte-shift `preprocess_pys()` |
 | `src/frontend/parser.rs` | P1A | `verified` | 68 | `fe52e0fdfbad` | `parse_module_py314()` (`ruff_python_parser = "=0.0.24"`, `PY314`) |
 | `src/frontend/types.rs` | P1A | `verified` | 780 | `af80d5223ea1` | `PysType` (`SelfType`, `ParamSpec`, `TypeGuard`, `TypeIs`, `VarTuple`, `NewType`, `Literal`, `Protocol`, `TypeVar`, `Awaitable`), `TypeEnv` (`overloads`) |
-| `src/frontend/stdlib_stubs.rs` | P4 | `verified` | 706 | `9514f86b39f3` | Bundled stubs for 15 stdlib modules (`json`, `math`, `os`, `os.path`, `pathlib`, `re`, `time`, `datetime`, `hashlib`, `sys`, `collections`, `itertools`, `functools`, `asyncio`, `random`) |
+| `src/frontend/stdlib_stubs.rs` | P4 | `verified` | — | `—` | Bundled stubs for 31 stdlib modules (`json`, `math`, `os`, `os.path`, `pathlib`, `re`, `time`, `datetime`, `hashlib`, `sys`, `collections`, `itertools`, `functools`, `asyncio`, `logging`, `csv`, `sqlite3`, `tempfile`, `shutil`, `io`, `uuid`, `decimal`, `base64`, `urllib.parse`, `urllib.request`, `http`, `http.client`, `subprocess`, `dataclasses`, `copy`, `random`) |
 | `src/frontend/narrowing.rs` | P4 | `verified` | 172 | `c7bd44d56363` | Flow-sensitive narrowing (`is None`/`is not None`, `isinstance`, `TypeGuard`/`TypeIs`, `not`, `and`, `or`, `assert`) |
 | `src/frontend/match_check.rs` | P4 | `verified` | 348 | `0ee21eec9cce` | `match`/`case` pattern binding, narrowing & `Enum`/`Literal` exhaustiveness |
 | `src/frontend/stubs.rs` | P1A | `verified` | 874 | `b1ea6c903f1a` | `StubLoader` (PEP 561 `-stubs`/`py.typed`, `(path, mtime)` cache, 512 KB cap, `@overload`/`Required`/`NotRequired`/`TypeGuard`/`TypeIs`/`Self`) |
@@ -166,12 +166,16 @@ sha256sum PLAN.md Cargo.toml build.rs README.md llms.txt src/*.rs src/**/*.rs ex
 | `src/codegen/compiler.rs` | P2 | `verified` | 267 | `006c7785f39c` | `detect_cxx()`, `detect_python_include_dir()` (`SABIK_NO_CAPI=1`), cache `v10` + `capi`/`nocapi`, `compile_or_load_region()`, `compile_regions_parallel()` |
 | `src/codegen/bridge.rs` | P2 | `verified` | 377 | `081644092833` | `build_native_bridge()` (`METH_FASTCALL` + `ctypes.CDLL` w/ `array.array` fast-path & Windows-escaped trap paths) |
 | `src/codegen/bundler.rs` | P4 | `verified` | 388 | `4830acd28fda` | `build_standalone()` (portable SIMD, atomic `~/.sabik/runtime/sabik_lib_<sha>.<ext>`, recursive multi-file `.pys` `sys.meta_path` bundler) |
+| `src/codegen/class_gen.rs` | P13 | `verified` | — | `—` | Full C `PyTypeObject` + `PyMemberDef` native class compiler (`tp_dictoffset=0`, GC `tp_traverse`/`tp_clear`, `METH_FASTCALL`, strict `SelfObj` owned-return/`Py_INCREF` safety) |
+| `src/codegen/top_loop.rs` | P13 | `verified` | — | `—` | Auto-outlining top-level & `if __name__ == "__main__":` `for` loops to C++20 (scalars, buffers, lists, `NativeClassPtr`) |
+| `src/codegen/capi_gen.rs` | P13 | `verified` | — | `—` | Turbo general C-API tier (`ExecTier::CompiledCapi`) with RAII `PyRef`, interned constants, `PyObject_Vectorcall`, hoisted globals & unboxed `int64_t` accumulators |
 | `src/runtime/mod.rs` | P1A–P4 | `verified` | 6 | `d5d6dc82b8f8` | Runtime module exports (`#[cfg(feature = "embedded")] native_stdlib`) |
 | `src/runtime/executor.rs` | P1A–P2 | `verified` | 498 | `2aafb3e8e6dd` | `execute_file()` (package-aware relative import `.pys` staging, `compile_regions_parallel`, `PYTHONUTF8=1`), `run_test_suite()`, `remap_traceback()` |
 | `src/runtime/sandbox.rs` | P1B | `verified` | 1718 | `1598186393bc` | `execute_in_sandbox()` (Linux Landlock/Seccomp-BPF, macOS tightened Seatbelt + `setrlimit` + RSS/timeout watchdog, Windows AppContainer + Full Job Object) |
 | `src/runtime/embedded_py.rs` | P3 | `verified` | 196 | `ca65903b7913` | `execute_embedded()` (`#[cfg(feature = "embedded")]` `PyO3 0.30.1` + clean opt-out error when disabled) |
 | `src/runtime/native_stdlib.rs` | P3 | `verified` | 191 | `3b9a991c1dd0` | `#[pymodule] pys_native` (single-pass `PyJsonSeed` `json_loads`, `sha256_hex_py`, `read_text`, parallel `compile_pys_module`) |
 | `src/runtime/pkg_manager.rs` | P4 | `verified` | 85 | `bf7f23eb5b51` | `add_packages()` (cross-platform `uv` / `pip` `.venv` delegation) |
+| `src/runtime/pkg_aot.rs` | P13 | `verified` | — | `—` | `sabik optimize-deps` & `--opt-deps` AOT cache (`<py_ver>_v2_<capi|nocapi>/`, SHA-256 invalidation, `sys.meta_path` hot-patching) |
 | `src/lsp/mod.rs` | P4 | `verified` | 1 | `faae9312adfb` | LSP module exports |
 | `src/lsp/server.rs` | P4 | `verified` | 1411 | `b927092f7de5` | `handle_lsp_message()` (`sabik-lsp`, percent-decoded URIs, rich `hover`, `documentSymbol`, `signatureHelp`, `prepareRename`/`rename`, `codeAction`, `definition`, `completion`) |
 | `examples/valid.pys` | P1A | `verified` | 43 | `3627056e0420` | `interface`, `{k: T}`, PEP 701, Lao UTF-8, `f64_array`, `parse_json`, `schema_of` |
@@ -203,6 +207,7 @@ sha256sum PLAN.md Cargo.toml build.rs README.md llms.txt src/*.rs src/**/*.rs ex
 | `tests/phase4_tooling_sandbox.rs` | P4 | `verified` | 300 | `bb03818249c5` | 6 Layer 4–5 tooling tests: SARIF/cache roundtrip, parallel `check --format sarif`/`audit`/`migrate`, MCP batch, differential fuzzer, rich LSP (`hover`/`documentSymbol`/`signatureHelp`/`rename`), idempotent `fmt` |
 | `tests/phase5_ecosystem_typing.rs` | P4 | `verified` | 363 | `6320c739a545` | 9 tests: PEP 561 `.venv` `-stubs`/`py.typed` (Unix/Win) + cache, `@overload` (fn/method/cross-mod), `Self`, `TypeGuard`/`TypeIs`, `ParamSpec`/`Concatenate`, `TypedDict(total=False)`, prelude runtime, stdlib multi-file dogfood |
 | `tests/phase5_fastcall_sandbox.rs` | P4 | `verified` | 327 | `883f7fa65272` | Cross-OS tests: `Py_buffer` `METH_FASTCALL` parity & `-Werror`, sandbox net/write block, macOS Seatbelt/timeout/RSS/exec block, Windows AppContainer/Job Object/memory |
+| `tests/phase13_native_classes_and_aot.rs` | P13 | `verified` | — | `—` | Tracks 1–5 integration, `-Wall -Wextra -Werror`, ABI safety, `SelfObj` refcount UAF/leak, `@dataclass` dunders, `from __future__` prologue/offset, `SourceMap` & typed CLI fuzzer tests |
 
 ---
 
