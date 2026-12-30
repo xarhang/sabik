@@ -113,7 +113,7 @@ cargo install sabik --no-default-features
 
 From a local clone, `./install.sh` builds `sabik` from source and installs it into `~/.local/bin/sabik` (`cargo build --release` builds with the default `embedded` PyO3 feature).
 
-For optional `.pys` syntax highlighting and real-time LSP diagnostics in VS Code / Cursor, install the `.vsix` (`code --install-extension sabik-vscode-0.2.0.vsix` from GitHub Releases, or build locally with `python3 scripts/package_vsix.py --out dist/`) — see [editors/vscode/README.md](./editors/vscode/README.md). Using the VS Code extension is **optional**—CLI workflows (`sabik check --json`) and AI coding agents (`sabik mcp`) work directly without any editor extension.
+For optional `.pys` syntax highlighting and real-time LSP diagnostics in VS Code / Cursor (`xarhang.sabik-vscode`), install the `.vsix` (`code --install-extension sabik-vscode-0.2.0.vsix` from GitHub Releases, or build locally with `python3 scripts/package_vsix.py --out dist/`) — see [editors/vscode/README.md](./editors/vscode/README.md). A native Rust-WASM extension for **Zed** lives under [editors/zed/](./editors/zed/README.md) (`zed: install dev extension`). Using an editor extension is **optional**—CLI workflows (`sabik check --json`) and AI coding agents (`sabik mcp`) work directly without any editor extension.
 
 ### AI Agent Skill (`SKILL.md`)
 

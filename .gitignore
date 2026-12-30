@@ -21,3 +21,7 @@ fuzz/corpus/
 fuzz/corpus_min/
 fuzz/artifacts/
 fuzz-out/
+
+# Editor extension build outputs
+editors/zed/target/
+/dist/

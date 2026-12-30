@@ -19,3 +19,7 @@ ln -s "$(pwd)/editors/vscode" ~/.vscode/extensions/sabik-vscode-0.2.0
 ```
 
 If `sabik` is not on your `PATH`, set `"sabik.lsp.path": "/path/to/sabik"` in your editor `settings.json`.
+
+## Publishing (Open VSX & VS Code Marketplace)
+
+Publisher ID is **`xarhang`** (`xarhang.sabik-vscode`). Setting GitHub Actions secrets `OVSX_PAT` (Open VSX) and/or `VSCE_PAT` (VS Code Marketplace) enables automatic publishing inside `.github/workflows/release.yml` on every `v*` tag.

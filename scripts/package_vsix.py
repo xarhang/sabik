@@ -24,7 +24,7 @@ EXT_CONTENT_TYPES = """<?xml version="1.0" encoding="utf-8"?>
 """
 
 
-def build_manifest(pkg: dict) -> str:
+def build_manifest(pkg: dict, has_license: bool = False) -> str:
     publisher = escape(str(pkg["publisher"]))
     name = escape(str(pkg["name"]))
     version = escape(str(pkg["version"]))
@@ -33,6 +33,11 @@ def build_manifest(pkg: dict) -> str:
     categories = ",".join(escape(str(c)) for c in pkg.get("categories", []))
     vscode_engine = escape(str(pkg.get("engines", {}).get("vscode", "^1.85.0")))
     repo_url = "https://github.com/xarhang/sabik"
+    license_asset = (
+        '\n    <Asset Type="Microsoft.VisualStudio.Services.Content.License" Path="extension/LICENSE" Addressable="true" />'
+        if has_license
+        else ""
+    )
     return f"""<?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
   <Metadata>
@@ -54,7 +59,7 @@ def build_manifest(pkg: dict) -> str:
   <Dependencies />
   <Assets>
     <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true" />
-    <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true" />
+    <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true" />{license_asset}
   </Assets>
 </PackageManifest>
 """
@@ -83,9 +88,10 @@ def package_vsix(ext_dir: Path, out_target: Path) -> Path:
         and p.suffix.lower() != ".vsix"
     )
 
+    has_license = (ext_dir / "LICENSE").is_file()
     with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("[Content_Types].xml", EXT_CONTENT_TYPES)
-        zf.writestr("extension.vsixmanifest", build_manifest(pkg))
+        zf.writestr("extension.vsixmanifest", build_manifest(pkg, has_license=has_license))
         for f in files:
             rel = f.relative_to(ext_dir).as_posix()
             zf.write(f, f"extension/{rel}")
