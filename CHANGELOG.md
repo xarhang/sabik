@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
 ### Security
 - **Deep Security Audit — 7 Vulnerability Classes Hardened & `18/18 (100.0%)` Mutation Score (`transformer.rs`, `cpp_gen.rs`, `compiler.rs`, `bridge.rs`, `bundler.rs`, `mcp_server.rs`, `pkg_manager.rs`, `sandbox.rs`, `scripts/mutation_audit.py`, `tests/phase10_deep_security_audit.rs`):**
   1. **Python `TypedDict` / Validator CWE-94 Injection (`transformer.rs`):** Restricted class-syntax `TypedDict` fields to safe ASCII identifiers (`is_safe_python_class_field`) and replaced `{sname}`/`{fname}` f-string interpolation in `_pys_val_*` with `{:?}`-escaped string concatenation.

@@ -113,7 +113,7 @@ cargo install sabik --no-default-features
 
 From a local clone, `./install.sh` builds `sabik` from source and installs it into `~/.local/bin/sabik` (`cargo build --release` builds with the default `embedded` PyO3 feature).
 
-For optional `.pys` syntax highlighting and real-time LSP diagnostics in VS Code / Cursor, install the `.vsix` (`code --install-extension sabik-vscode-0.1.3.vsix` from GitHub Releases, or build locally with `python3 scripts/package_vsix.py --out dist/`) — see [editors/vscode/README.md](./editors/vscode/README.md). Using the VS Code extension is **optional**—CLI workflows (`sabik check --json`) and AI coding agents (`sabik mcp`) work directly without any editor extension.
+For optional `.pys` syntax highlighting and real-time LSP diagnostics in VS Code / Cursor, install the `.vsix` (`code --install-extension sabik-vscode-0.2.0.vsix` from GitHub Releases, or build locally with `python3 scripts/package_vsix.py --out dist/`) — see [editors/vscode/README.md](./editors/vscode/README.md). Using the VS Code extension is **optional**—CLI workflows (`sabik check --json`) and AI coding agents (`sabik mcp`) work directly without any editor extension.
 
 ### AI Agent Skill (`SKILL.md`)
 
@@ -173,7 +173,7 @@ Common commands:
 
 ---
 
-## Current Limitations (`v0.1.3`)
+## Current Limitations (`v0.2.0`)
 
 - **Sandbox platform support:** Unprivileged syscall filtering (`Seccomp-BPF` + `Landlock`) is Linux-only (`x86_64` and `aarch64`). macOS applies tightened Seatbelt (`sandbox-exec`, blocks `$HOME` & non-Python exec) + `setrlimit` + RSS/timeout watchdog; Windows applies kernel AppContainer (with fallback if Python lacks ACLs) + Full Job Object (`PROCESS_MEMORY`/`JOB_MEMORY`/`ACTIVE_PROCESS=4`/`UI_RESTRICTIONS`/`KILL_ON_JOB_CLOSE`) + timeout watchdog.
 - **Package management:** `sabik add` delegates to `uv` or `python3 -m pip` inside `.venv` rather than implementing a separate dependency resolver.
