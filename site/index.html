@@ -113,15 +113,18 @@
         </div>
 
         <div class="hero-anim-delay">
-          <pre data-lang="bash" data-title="Quickstart — Build &amp; Run (Source)" data-copy><code>git clone https://github.com/xarhang/sabik.git
-cd sabik
-./install.sh
+          <pre data-lang="bash" data-title="Quickstart — Install &amp; Run" data-copy><code># Recommended: PyPI (pip or uv)
+pip install sabik
+# or: uv tool install sabik
 
-sabik check examples/valid.pys --json
-sabik run examples/hot_loop.pys
-sabik run --sandbox examples/valid.pys</code></pre>
+# One-liner (Linux / macOS, SHA-256 verified)
+curl -fsSL https://raw.githubusercontent.com/xarhang/sabik/main/install.sh | sh
+
+sabik check app.pys --json
+sabik run app.pys
+sabik run --sandbox app.pys</code></pre>
           <p class="hero-aside-note">
-            Requires Rust (<code>cargo</code>) and Python 3.12+. A C++20 compiler (<code>g++</code>,
+            Standalone binary for Python 3.12+ (no Rust or <code>libpython</code> required). A C++20 compiler (<code>g++</code>,
             <code>clang++</code>, or <code>zig c++</code>) is optional—without one, loops fall back
             cleanly to CPython.
           </p>

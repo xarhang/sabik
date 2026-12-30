@@ -128,47 +128,47 @@ Common commands:
 
 ```bash
 # Type-check a file or directory (human, JSON, or SARIF 2.1.0)
-./target/release/sabik check examples/valid.pys --json
-./target/release/sabik check examples/multi_file_app --format sarif
-./target/release/sabik check examples/type_error.pys --json
+sabik check examples/valid.pys --json
+sabik check examples/multi_file_app --format sarif
+sabik check examples/type_error.pys --json
 
 # Audit static capabilities & migrate .py toward strict .pys
-./target/release/sabik audit examples/multi_file_app --json
-./target/release/sabik migrate examples/legacy.py --json
+sabik audit examples/multi_file_app --json
+sabik migrate examples/legacy.py --json
 
 # Run .pys (including multi-file local .pys imports with C++20 acceleration) or standard .py files
-./target/release/sabik run examples/valid.pys
-./target/release/sabik run examples/multi_file_app/main.pys
-./target/release/sabik run examples/ai_order_pipeline/main.pys
-./target/release/sabik run examples/hot_loop.pys
-./target/release/sabik run examples/legacy.py
+sabik run examples/valid.pys
+sabik run examples/multi_file_app/main.pys
+sabik run examples/ai_order_pipeline/main.pys
+sabik run examples/hot_loop.pys
+sabik run examples/legacy.py
 
 # Run in-process with embedded CPython (PyO3, requires `--features embedded`)
-./target/release/sabik run --embedded examples/valid.pys
+sabik run --embedded examples/valid.pys
 
 # Run inside the Linux child-process sandbox
-./target/release/sabik run --sandbox examples/valid.pys
+sabik run --sandbox examples/valid.pys
 
 # AOT-compile pure-Python 3rd-party dependencies and run with --opt-deps
-./target/release/sabik optimize-deps packaging --json
-./target/release/sabik run --opt-deps app.py
+sabik optimize-deps packaging --json
+sabik run --opt-deps app.py
 
 # Inspect execution tiers, effects, and generated code
-./target/release/sabik explain examples/hot_loop.pys
-./target/release/sabik inspect examples/hot_loop.pys --target cpp
+sabik explain examples/hot_loop.pys
+sabik inspect examples/hot_loop.pys --target cpp
 
 # Export plain .py and .pyi files (single file or directory)
-./target/release/sabik emit-py examples/valid.pys --out-dir dist/
-./target/release/sabik emit-py examples/multi_file_app --out-dir dist/
+sabik emit-py examples/valid.pys --out-dir dist/
+sabik emit-py examples/multi_file_app --out-dir dist/
 
 # Build a self-contained executable (embeds compiled .so regions)
-./target/release/sabik build examples/valid.pys -o ./valid_app
+sabik build examples/valid.pys -o ./valid_app
 
 # Coding-agent utilities
-./target/release/sabik docs --llm
-./target/release/sabik context examples/valid.pys:format_user
-./target/release/sabik schema examples/valid.pys --target openai
-./target/release/sabik test examples/valid.pys --fuzz
+sabik docs --llm
+sabik context examples/valid.pys:format_user
+sabik schema examples/valid.pys --target openai
+sabik test examples/valid.pys --fuzz
 ```
 
 ---
